@@ -216,4 +216,8 @@ BridgeVersion 0.5.0→0.5.1：说明面变更 + 线上桥仍在跑 0.4.0，本�
 - `TestToolDescriptionsDoNotNameOtherTools`：描述里不得出现任何其它工具名。
 - `TestToolDescriptionsHaveNoCrossToolPointers`：不得出现「请用/配对使用/那个用/改用/交给」等指路措辞。
 - 所有工具描述统一为「做什么 + 什么时候用 + 参数怎么填 + 返回字段」，删掉与其它工具的对比和分派。
-- 拟发布 v1.9.30（BridgeVersion 0.7.0）：本机桥已部署并真机只读验证三个配置工具。
+- **已发布 v1.9.30**（commit 65ecf19，BridgeVersion 0.7.0）：release 资产 23,837,173B，sha256
+  `e8431cb209e530e1dece0e6d9de61124a2092546e5ec5e0a21f27e5c54530d5c`；gh-proxy 镜像回源校验通过。
+- 本机桥已切到 `/opt/socket/versions/1.9.30/socket_server`（sha 与 release 一致）并重启；initialize 实测
+  serverInfo.version=0.7.0、44 工具，5 个旧配置工具均已消失。真机 82 只读验证三个配置工具读取正常。
+- 其他靶机未铺开；需要时用 bridge_upgrade 逐台升级。
