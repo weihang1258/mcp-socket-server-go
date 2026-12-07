@@ -25,14 +25,14 @@ import (
 const ServerInstructions = `操作**远程主机**（靶机/服务器/设备）：socket_server 协议连远端执行命令、传文件、
 抓包、流量回放、DPI 设备管理。所有操作发生在被连接的机器上，不是本机。
 
-【12 类 46 个工具】1 登记 target_list/target_add/target_remove；2 命令 shell_exec；
+【12 类 44 个工具】1 登记 target_list/target_add/target_remove；2 命令 shell_exec；
 3 文件 file_stat/file_list/file_mkdir/file_remove/file_unzip/file_transfer；
 4 网络 net_route/net_set_mtu/net_set_time；5 抓包 capture_start/capture_stop；6 回放 replay_run；
 7 流分析 pcap_extract_flows；8 收流 listen_start/listen_fetch/listen_save/listen_clean/listen_stop；
 9 拨测 probe_visit；10 桥自身 bridge_version/bridge_upgrade；11 IP 段 ip_db_load/ip_lookup；
-12 DPI：dpi_get_info/dpi_service/dpi_agent_service/dpi_switch_mode/dpi_apply_config/dpi_get_config/
-dpi_read_stat/dpi_wait_stat/dpi_wait_file/dpi_check_stalled/dpi_policy_get/dpi_policy_put/dpi_policy_write/
-dpi_policy_wait/dpi_clean_stat/dpi_backup/dpi_prepare_package/dpi_install/dpi_upgrade。
+12 DPI：dpi_get_info/dpi_service/dpi_agent_service/dpi_switch_mode/dpi_json_config/dpi_module_config/
+dpi_config_file/dpi_read_stat/dpi_wait_stat/dpi_wait_file/dpi_check_stalled/dpi_policy_wait/
+dpi_clean_stat/dpi_backup/dpi_prepare_package/dpi_install/dpi_upgrade。
 远程/靶机/抓包/pcap/回放/打流/收流/传文件到远端/DPI/策略下发/封堵/拨测/IP 方向判定——想到这些词就搜本服务；
 各工具时机与入参见其自身 description。
 

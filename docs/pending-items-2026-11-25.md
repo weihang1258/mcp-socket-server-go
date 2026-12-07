@@ -196,3 +196,24 @@ BridgeVersion 0.5.0→0.5.1：说明面变更 + 线上桥仍在跑 0.4.0，本�
   新 MCP initialize 实测 serverInfo.version=0.6.0、46 工具；旧 file_get/file_put/file_transfer_hint
   均消失，file_transfer 实调返回正确 ip/http_port/download/upload。
 - 本机 35 的 agent 也随 current 切至 v1.9.29；其他靶机未在本次指令中要求铺开。
+
+## O. 配置工具按文件格式拆分 + 工具描述自包含（2026-12-07）
+
+起因：`dpi_apply_config` 名称不直观（实际是改 JSON/键值配置，却顺带重启 DPI），且多个工具描述
+在讲别的工具该用哪个，模型会照描述去串工具而不是按本工具参数正确调用。
+
+工具面 46→44，BridgeVersion 0.6.0→0.7.0：
+
+- `dpi_json_config`：读写嵌套 JSON（xsa.json / xdr_template.json）。`op=get` 返回点号键值，
+  `op=set` 只写有差异的键，返回 `changed` + 逐项 `changes`，内容相同不落盘。
+- `dpi_module_config`：读写 key:value 模块配置。`file` 留空取 syscfg.json 的 modfile。
+- `dpi_config_file`：读写白名单文本文件（原 dpi_policy_get/put/write 的白名单合一），
+  `op=get` 返回正文与 sha256，`op=set` 整份写入、内容相同不落盘。
+- 删除 `dpi_get_config`、`dpi_apply_config`、`dpi_policy_get`、`dpi_policy_put`、`dpi_policy_write`。
+  三个新工具都不重启、不碰进程——配置生效由 `dpi_service restart` 单独做。
+
+描述规则落地为测试：
+- `TestToolDescriptionsDoNotNameOtherTools`：描述里不得出现任何其它工具名。
+- `TestToolDescriptionsHaveNoCrossToolPointers`：不得出现「请用/配对使用/那个用/改用/交给」等指路措辞。
+- 所有工具描述统一为「做什么 + 什么时候用 + 参数怎么填 + 返回字段」，删掉与其它工具的对比和分派。
+- 拟发布 v1.9.30（BridgeVersion 0.7.0）：本机桥已部署并真机只读验证三个配置工具。

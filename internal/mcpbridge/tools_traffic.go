@@ -149,7 +149,7 @@ func (b *Bridge) registerCaptureTools(s *mcp.Server) {
 
 	addTyped(s, write("capture_stop",
 		"停止抓包",
-		"停止靶机抓包并判断 pcap 是否完整。什么时候用：capture_start 之后、要取回 pcap 之前。返回 stopped/pcap_complete/legacy/warning：pcap_complete=true 表示文件完整可用，false 表示可能截断、后续分析结果不可信；stopped=true 或确认进程已不存在才释放抓包锁，否则保留锁并返回 cleanup.verified=false，避免后续任务抢同一路径。未在抓的路径返回 stopped=false + warning，这是幂等结果不是错误。"),
+		"停止靶机抓包并判断 pcap 是否完整。什么时候用：抓包结束、要取回或分析 pcap 时。path 填启动抓包时用的同一路径。返回 stopped/pcap_complete/legacy/warning：pcap_complete=true 表示文件完整可用，false 表示可能截断、后续分析结果不可信；stopped=true 或确认进程已不存在才释放抓包锁，否则保留锁并返回 cleanup.verified=false，避免后续任务抢同一路径。未在抓的路径返回 stopped=false + warning，这是幂等结果不是错误。"),
 		func(ctx context.Context, a captureStopIn) Envelope[captureStopData] {
 			path := orDefaultStr(a.Path, "/home/tmp/tmp.pcap")
 			t0 := time.Now()
@@ -224,7 +224,7 @@ func (b *Bridge) registerCaptureTools(s *mcp.Server) {
 func (b *Bridge) registerTrafficTools(s *mcp.Server) {
 	addTyped(s, destructive("replay_run",
 		"回放 pcap 流量",
-		"在靶机回放 pcap 流量。什么时候用：要复现某段流量、验证策略或对比封堵效果时。前置：先用 file_transfer 返回的 curl 方法把客户端 pcap 直传到靶机，pcaps 填靶机上的绝对路径，如 [\"/home/tmp/a.pcap\"]。回放与抓包/拨测在同一台靶机上互斥，回放+抓包请分属两台靶机。uplink_iface 填上行网卡名（如 \"eth0\"），downlink_iface 填下行网卡；单臂回放时两者可相同，此时下载方向计数恒 0 属正常。mbps 缺省 50，显式传 0 = 不限速（打满网口）。"),
+		"在靶机回放 pcap 流量。什么时候用：要复现某段流量、验证策略或对比封堵效果时。pcaps 填靶机上已存在的 pcap 绝对路径列表，如 [\"/home/tmp/a.pcap\"]。回放与抓包/拨测在同一台靶机上互斥，回放+抓包请分属两台靶机。uplink_iface 填上行网卡名（如 \"eth0\"），downlink_iface 填下行网卡；单臂回放时两者可相同，此时下载方向计数恒 0 属正常。mbps 缺省 50，显式传 0 = 不限速（打满网口）。"),
 		func(ctx context.Context, a replayIn) Envelope[map[string]any] {
 			var fis, fid *string
 			if a.ForceIPSrc != "" {
@@ -321,7 +321,7 @@ func (b *Bridge) registerTrafficTools(s *mcp.Server) {
 func (b *Bridge) registerListenTools(s *mcp.Server) {
 	addTyped(s, write("listen_start",
 		"开始端口监听",
-		"在靶机启动 TCP 端口监听接收流量。什么时候用：要接收发往靶机某端口的会话流量时。listen_port 填靶机上要监听的端口（如 8080）。已在监听时再调为幂等，返回现有 pid；换端口要先 listen_stop。注意：TCP 监听不接收无握手的裸回放流，回放对比需回放侧重建会话或改用 UDP。"),
+		"在靶机启动 TCP 端口监听接收流量。什么时候用：要接收发往靶机某端口的会话流量时。listen_port 填靶机上要监听的端口（如 8080）。已在监听时再调为幂等，返回现有 pid；换端口要先停止监听。注意：TCP 监听不接收无握手的裸回放流，回放对比需回放侧重建会话或使用 UDP。"),
 		func(ctx context.Context, a listenStartIn) Envelope[listenStartData] {
 			port := orDefault(a.ListenPort, 30001)
 			log.Printf("listen_start CALLED: targets=%v listen_port=%d", a.Targets, port)
@@ -340,7 +340,7 @@ func (b *Bridge) registerListenTools(s *mcp.Server) {
 
 	addTyped(s, write("listen_clean",
 		"清空监听数据",
-		"清空靶机已收取的监听数据。什么时候用：同一监听端口要开始新一轮采集、不想混入上一轮数据时。顺序：listen_start → listen_clean? → 业务流量 → listen_save/listen_fetch → listen_stop。"),
+		"清空靶机已收取的监听数据。什么时候用：同一监听端口要开始新一轮采集、不想混入上一轮数据时。返回清理结果。"),
 		func(ctx context.Context, a BaseIn) Envelope[listenOKData] {
 			return runEnvelope[listenOKData](b, ctx, a, "listen_clean", map[string]any{}, LkSystem, "", false,
 				func(c *Client) (any, error) {
@@ -353,7 +353,7 @@ func (b *Bridge) registerListenTools(s *mcp.Server) {
 
 	addTyped(s, write("listen_save",
 		"监听数据存到靶机",
-		"把靶机已收取的监听数据保存到靶机本地文件。什么时候用：数据要留在靶机侧、或稍后再下载时；只要内容回桥侧请用 listen_fetch。必须在 listen_stop 之前调用——stop 之后数据已丢弃。file 填靶机上的绝对路径。"),
+		"把靶机已收取的监听数据保存到靶机本地文件。什么时候用：数据要留在靶机侧、或稍后再取时。必须在停止监听之前调用——停止后数据已丢弃。file 填靶机上的绝对路径。"),
 		func(ctx context.Context, a listenSaveIn) Envelope[listenSaveData] {
 			if a.File == "" {
 				return allFailedEnvelope[listenSaveData](a.Targets, "file 必填", ErrBusiness)
@@ -369,7 +369,7 @@ func (b *Bridge) registerListenTools(s *mcp.Server) {
 
 	addTyped(s, ro("listen_fetch",
 		"取回监听数据",
-		"取回靶机已收取的监听数据到桥侧。什么时候用：需要立刻在桥侧分析收到的流量时；要在靶机留档请用 listen_save。必须在 listen_stop 之前调用。超过 max_bytes 时截断，并把完整数据落盘到靶机、返回 file_path。"),
+		"取回靶机已收取的监听数据到桥侧。什么时候用：需要立刻在桥侧分析收到的流量时。必须在停止监听之前调用。超过 max_bytes 时截断，并把完整数据落盘到靶机、返回 file_path。"),
 		func(ctx context.Context, a listenFetchIn) Envelope[listenFetchData] {
 			maxBytes := orDefault(a.MaxBytes, 1048576)
 			return runEnvelope[listenFetchData](b, ctx, a.BaseIn, "listen_fetch",
@@ -398,7 +398,7 @@ func (b *Bridge) registerListenTools(s *mcp.Server) {
 
 	addTyped(s, write("listen_stop",
 		"停止端口监听",
-		"停止靶机端口监听并清理占端口的进程。什么时候用：采集结束、或要换端口重新 listen_start 之前。返回 stopped 与 cleanup.verified（true 表示已确认进程不在）。"),
+		"停止靶机端口监听并清理占端口的进程。什么时候用：采集结束、或要换端口重新监听之前。返回 stopped 与 cleanup.verified（true 表示已确认进程不在）。"),
 		func(ctx context.Context, a BaseIn) Envelope[listenStopData] {
 			return runEnvelope[listenStopData](b, ctx, a, "listen_stop", map[string]any{}, LkSystem, "", false,
 				func(c *Client) (any, error) {
@@ -419,7 +419,7 @@ func (b *Bridge) registerListenTools(s *mcp.Server) {
 func (b *Bridge) registerPcapTools(s *mcp.Server) {
 	addTyped(s, ro("pcap_extract_flows",
 		"从 pcap 提五元组流",
-		"从靶机 pcap 目录直接提取五元组流，不下载 pcap 文件。什么时候用：只要流统计、查误封，不需要 pcap 原件时，不必下载 pcap 到客户端。pcap_dir 填靶机上的目录路径。已 ip_db_load 建库时每条流附加 src_ip_in/dest_ip_in/direction（相对默认库），未建库则省略。返回流数统计，最多 1000 条，truncated=true 表示已截断。"),
+		"从靶机 pcap 目录直接提取五元组流，不下载 pcap 文件。什么时候用：只要流统计、查误封，不需要 pcap 原件时。pcap_dir 填靶机上的目录路径。已加载过 IP 段库时每条流附加 src_ip_in/dest_ip_in/direction（相对默认库），未加载则省略。返回流数统计，最多 1000 条，truncated=true 表示已截断。"),
 		func(ctx context.Context, a pcapFlowsIn) Envelope[pcapFlowsData] {
 			return runEnvelope[pcapFlowsData](b, ctx, a.BaseIn, "pcap_extract_flows",
 				map[string]any{"pcap_dir": a.PcapDir}, LkNone, "", true, func(c *Client) (any, error) {

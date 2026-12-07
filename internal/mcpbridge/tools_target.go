@@ -94,7 +94,7 @@ func (b *Bridge) registerTargetTools(s *mcp.Server) {
 
 	addTyped(s, destructive("target_remove",
 		"移除靶机",
-		"从登记表移除靶机。什么时候用：机器下线、或要重新登记前。有活跃锁或活跃监听时会被拒绝——先 listen_stop 再移除。返回 {removed} 或错误原因。"),
+		"从登记表移除靶机。什么时候用：机器下线、或要重新登记前。有活跃锁或活跃监听时会被拒绝——先停止该靶机上的监听再移除。返回 {removed} 或错误原因。"),
 		func(ctx context.Context, a targetRemoveIn) targetRemoveOut {
 			port := orDefault(a.Port, 9000)
 			// quirk：锁/liveness/删除键全用原始 host（不剥方括号）

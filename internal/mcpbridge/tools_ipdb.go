@@ -54,7 +54,7 @@ const (
 func (b *Bridge) registerIPDBTools(s *mcp.Server) {
 	addTyped(s, write("ip_db_load",
 		"加载机房 IP 段库",
-		"从靶机读 IP 段文件建内存库（供 ip_lookup 与 pcap 流方向判定复用）。什么时候用：首次使用 ip_lookup 前；设备上 ipsegs 文件变更后重新加载。paths 每份文件建一个独立库，缺省 house_ipsegs.txt；sha256 没变的文件自动跳过重建。注意：库按路径全局唯一（不带靶机维度），多台靶机同路径文件不同时后加载的覆盖先加载的——多机差异化 IP 段请逐台加载并显式传 lib。返回 results[].data.libs{路径:{entries,prefixes,sha256,elapsed_ms,skipped}}。"),
+		"从靶机读 IP 段文件建内存库。什么时候用：要做 IP 方向判定前先建库；设备上 ipsegs 文件变更后重新加载。paths 每份文件建一个独立库，缺省 house_ipsegs.txt；sha256 没变的文件自动跳过重建。注意：库按路径全局唯一（不带靶机维度），多台靶机同路径文件不同时后加载的覆盖先加载的——多机差异化 IP 段请逐台加载并显式传 lib。返回 results[].data.libs{路径:{entries,prefixes,sha256,elapsed_ms,skipped}}。"),
 		func(ctx context.Context, a ipdbLoadIn) Envelope[ipdbLoadData] {
 			paths := a.Paths
 			if len(paths) == 0 {
@@ -76,7 +76,7 @@ func (b *Bridge) registerIPDBTools(s *mcp.Server) {
 
 	addTyped(s, ro("ip_lookup",
 		"IP 方向判定",
-		"判定 (源IP,目的IP) 相对机房 IP 段库的四态方向：internal（都在机房内）/inbound（入向）/outbound（出向）/external（都在机房外）。什么时候用：分析五元组流、确认 pcap 报文方向、核查策略命中面。前置：先 ip_db_load 建库（或依赖上次加载的库）。pairs 上限 10000 对，纯内存查询。lib 指定基准库路径，缺省默认库。"),
+		"判定 (源IP,目的IP) 相对机房 IP 段库的四态方向：internal（都在机房内）/inbound（入向）/outbound（出向）/external（都在机房外）。什么时候用：分析五元组流、确认 pcap 报文方向、核查策略命中面。前提：已加载过机房 IP 段库，没有库时判不出方向。pairs 上限 10000 对，纯内存查询。lib 指定基准库路径，缺省默认库。"),
 		func(ctx context.Context, a ipLookupIn) Envelope[ipLookupData] {
 			if len(a.Pairs) == 0 {
 				return allFailedEnvelope[ipLookupData](b.resolve(a.Targets), "pairs 为空", ErrBusiness)
@@ -131,4 +131,3 @@ func (b *Bridge) registerIPDBTools(s *mcp.Server) {
 			return envelopeFrom[ipLookupData](raw)
 		})
 }
-

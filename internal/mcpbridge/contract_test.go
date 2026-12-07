@@ -7,7 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// 方案 §2/§3 契约：46 个工具，每个都有 inputSchema / outputSchema / _meta。
+// 方案 §2/§3 契约：44 个工具，每个都有 inputSchema / outputSchema / _meta。
 func TestToolContract(t *testing.T) {
 	b := newTestBridge(t)
 	srv := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
@@ -30,7 +30,7 @@ func TestToolContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Tools) != 46 {
+	if len(list.Tools) != 44 {
 		t.Fatalf("want 48 tools, got %d", len(list.Tools))
 	}
 	got := map[string]bool{}
@@ -96,8 +96,9 @@ func TestToolContract(t *testing.T) {
 		"listen_stop":         30,
 		"pcap_extract_flows":  30,
 		"dpi_get_info":        15,
-		"dpi_get_config":      15,
-		"dpi_apply_config":    1230,
+		"dpi_json_config":     30,
+		"dpi_module_config":   30,
+		"dpi_config_file":     30,
 		"dpi_service":         1230,
 		"dpi_agent_service":   60,
 		"dpi_switch_mode":     930,
@@ -106,10 +107,7 @@ func TestToolContract(t *testing.T) {
 		"dpi_wait_file":       600,
 		"dpi_check_stalled":   30,
 		"dpi_clean_stat":      300,
-		"dpi_policy_get":      15,
-		"dpi_policy_put":      15,
 		"dpi_policy_wait":     60,
-		"dpi_policy_write":    15,
 		"dpi_prepare_package": 600,
 		"dpi_install":         930,
 		"dpi_upgrade":         1500,
@@ -139,11 +137,12 @@ var planDanger = map[string]string{
 	"listen_fetch": DangerRead, "listen_stop": DangerWrite,
 	"pcap_extract_flows": DangerRead,
 	"ip_db_load":         DangerWrite, "ip_lookup": DangerRead,
-	"dpi_get_info": DangerRead, "dpi_get_config": DangerRead, "dpi_apply_config": DangerDestructive,
-	"dpi_service": DangerDestructive, "dpi_agent_service": DangerDestructive, "dpi_switch_mode": DangerDestructive,
+	"dpi_get_info": DangerRead, "dpi_json_config": DangerWrite, "dpi_module_config": DangerWrite,
+	"dpi_config_file": DangerWrite,
+	"dpi_service":     DangerDestructive, "dpi_agent_service": DangerDestructive, "dpi_switch_mode": DangerDestructive,
 	"dpi_read_stat": DangerRead, "dpi_wait_stat": DangerRead, "dpi_wait_file": DangerRead, "dpi_check_stalled": DangerRead,
-	"dpi_clean_stat": DangerDestructive,
-	"dpi_policy_get": DangerRead, "dpi_policy_put": DangerWrite, "dpi_policy_wait": DangerRead, "dpi_policy_write": DangerWrite,
+	"dpi_clean_stat":      DangerDestructive,
+	"dpi_policy_wait":     DangerRead,
 	"dpi_prepare_package": DangerWrite, "dpi_install": DangerDestructive, "dpi_upgrade": DangerDestructive,
 	"dpi_backup":     DangerWrite, // 与 production 同源，改名即红
 	"bridge_version": DangerRead, "bridge_upgrade": DangerDestructive,

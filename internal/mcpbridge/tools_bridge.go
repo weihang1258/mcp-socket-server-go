@@ -24,7 +24,7 @@ type bridgeUpgradeIn struct {
 }
 
 type bridgeVersionData struct {
-	Version string `json:"version" jsonschema:"靶机上 socket_server 的版本号，如 1.9.29"`
+	Version string `json:"version" jsonschema:"靶机上 socket_server 的版本号，如 1.9.30"`
 }
 
 type bridgeUpgradeData struct {
@@ -35,8 +35,8 @@ type bridgeUpgradeData struct {
 
 func (b *Bridge) registerBridgeTools(s *mcp.Server) {
 	addTyped(s, ro("bridge_version",
-		"查桥/靶机 socket_server 版本",
-		"查靶机上 socket_server（本工具的服务端）的版本号。什么时候用：升级桥之前先确认各靶机现版本；排查版本不一致时。与 DPI 固件版本无关（那个用 dpi_get_info）。返回 results[].data.version 为版本字符串。"),
+		"查靶机 socket_server 版本",
+		"查靶机上 socket_server 的版本号。什么时候用：升级前先确认各靶机现版本；排查版本不一致时。返回 results[].data.version 为版本字符串。"),
 		func(ctx context.Context, a bridgeVersionIn) Envelope[bridgeVersionData] {
 			return runEnvelope[bridgeVersionData](b, ctx, a.BaseIn, "bridge_version", map[string]any{},
 				LkNone, "", true, func(c *Client) (any, error) {
@@ -50,7 +50,7 @@ func (b *Bridge) registerBridgeTools(s *mcp.Server) {
 
 	addTyped(s, destructive("bridge_upgrade",
 		"升级靶机 socket_server",
-		"升级靶机上的 socket_server 自身，不是 DPI 固件（DPI 升级用 dpi_upgrade）。什么时候用：需要给靶机换 socket_server 版本时。流程：定版本（指定则零查询，留空查最新）→ 中央下载 → 推包 → 校验落盘 → 重启 → 轮询确认。升级期间服务中断 5-15 秒；非 force 且靶机有其它客户端连接时靶机会拒绝。需靶机 1.8.0+，更旧的先用 install.sh。返回 results[].data{version,from_version,upgraded}。"),
+		"升级靶机上的 socket_server 自身。什么时候用：需要给靶机换 socket_server 版本时。流程：定版本（指定则零查询，留空查最新）→ 中央下载 → 推包 → 校验落盘 → 重启 → 轮询确认。升级期间服务中断 5-15 秒；非 force 且靶机有其它客户端连接时靶机会拒绝。需靶机 1.8.0+，更旧的先用 install.sh。返回 results[].data{version,from_version,upgraded}。"),
 		func(ctx context.Context, a bridgeUpgradeIn) Envelope[bridgeUpgradeData] {
 			return b.runBridgeUpgrade(ctx, a)
 		})

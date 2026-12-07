@@ -7,7 +7,6 @@ package mcpbridge
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -37,19 +36,6 @@ var policyFiles = map[string]string{
 
 // ---- 入参 ----
 
-type dpiConfigIn struct {
-	BaseIn
-	Kind string `json:"kind" jsonschema:"配置种类：xsa（xsaconf/xsa.json）| mod_cfg（模块配置文件）| xdr_template（xdrconf/rule/xdr_template.json）"`
-}
-
-type dpiApplyConfigIn struct {
-	BaseIn
-	Xsa            map[string]any `json:"xsa,omitempty" jsonschema:"xsa.json 改动，键用点号表示嵌套路径，如 {\"devinfo.province_id\": 117}"`
-	ModCfg         map[string]any `json:"mod_cfg,omitempty" jsonschema:"模块配置开关，如 {\"httpproto\": 1}"`
-	XdrTemplate    map[string]any `json:"xdr_template,omitempty" jsonschema:"xdr 模板改动，键形如 \"<templete>.<xieyiname>.<key>\" 或 \"<key>\""`
-	RestartTimeout int            `json:"restart_timeout,omitempty" jsonschema:"有改动时重启 DPI 的等待秒数，缺省 600"`
-}
-
 type dpiServiceIn struct {
 	BaseIn
 	Component string `json:"component" jsonschema:"组件：xsa（DPI 主程序）| dpi_monitor | policyserver"`
@@ -71,18 +57,6 @@ type dpiSwitchModeIn struct {
 	AliveTimeout  int            `json:"alive_timeout,omitempty" jsonschema:"等 DPI 启动的秒数，缺省 600"`
 }
 
-type dpiPolicyGetIn struct {
-	BaseIn
-	ResourceID string `json:"resource_id" jsonschema:"策略/配置资产名（见工具描述白名单），如 eu_plc | pcapdump | mirr | vpn_block"`
-}
-
-type dpiPolicyPutIn struct {
-	BaseIn
-	ResourceID string   `json:"resource_id" jsonschema:"策略/配置资产名，同 dpi_policy_get"`
-	Rules      []string `json:"rules" jsonschema:"策略行数组，每项一行文本；整文件覆盖，空数组表示清空策略"`
-	MD5Check   bool     `json:"md5check,omitempty" jsonschema:"true 表示 内容 md5 相同时跳过写入，缺省 false"`
-}
-
 type dpiPolicyWaitIn struct {
 	BaseIn
 	Kind     string `json:"kind" jsonschema:"action 为 等策略加载条数 | adms 为 等 ADMS 任务 adms_allrule_num"`
@@ -90,13 +64,6 @@ type dpiPolicyWaitIn struct {
 	Expected int    `json:"expected" jsonschema:"预期条数；0 表示等策略被清空"`
 	EveryS   int    `json:"every_s,omitempty" jsonschema:"轮询间隔秒，缺省 2"`
 	WaitS    int    `json:"wait_s,omitempty" jsonschema:"最长等待秒数，缺省 60"`
-}
-
-type dpiPolicyWriteIn struct {
-	BaseIn
-	ResourceID string `json:"resource_id" jsonschema:"非策略类配置资产名（见白名单），如 house_ipsegs | access_log | xdr_filter"`
-	Content    string `json:"content" jsonschema:"文件内容（整文件）"`
-	Mode       string `json:"mode,omitempty" jsonschema:"写入方式：replace（缺省，覆盖）| put_if_absent（文件已存在则不动）"`
 }
 
 type dpiPreparePackageIn struct {
@@ -145,18 +112,6 @@ type dpiInfoData struct {
 	SystemVersion string         `json:"system_version" jsonschema:"设备系统版本"`
 }
 
-type dpiConfigData struct {
-	Kind   string         `json:"kind" jsonschema:"配置种类"`
-	File   string         `json:"file" jsonschema:"配置文件路径"`
-	Values map[string]any `json:"values" jsonschema:"配置键值对"`
-}
-
-type dpiApplyConfigData struct {
-	Changes   []string `json:"changes" jsonschema:"本次实际发生的改动列表；空表示配置本来就一致"`
-	Restarted bool     `json:"restarted" jsonschema:"true 表示 有改动并重启了 DPI"`
-	Alive     bool     `json:"alive" jsonschema:"true 表示 重启后 DPI 确认存活"`
-}
-
 type dpiServiceData struct {
 	OK        bool   `json:"ok" jsonschema:"true 表示动作执行成功"`
 	Component string `json:"component" jsonschema:"操作的组件"`
@@ -178,21 +133,6 @@ type dpiSwitchData struct {
 	Marks         []string `json:"marks" jsonschema:"过程标记，如「无需切换dpi模式」"`
 }
 
-type dpiPolicyData struct {
-	ResourceID string   `json:"resource_id" jsonschema:"资产名"`
-	File       string   `json:"file" jsonschema:"策略文件路径"`
-	Rules      []string `json:"rules" jsonschema:"策略行内容"`
-	SHA256     string   `json:"sha256" jsonschema:"当前内容哈希"`
-	RuleCount  int      `json:"rule_count" jsonschema:"规则条数"`
-}
-
-type dpiPolicyPutData struct {
-	Changed      bool   `json:"changed" jsonschema:"true 表示内容变化并已写入；false 表示 md5 相同已跳过"`
-	BeforeSHA256 string `json:"before_sha256" jsonschema:"写入前哈希"`
-	AfterSHA256  string `json:"after_sha256" jsonschema:"写入后哈希"`
-	RuleCount    int    `json:"rule_count" jsonschema:"写入后规则条数"`
-}
-
 type dpiPolicyWaitData struct {
 	Ready    bool    `json:"ready" jsonschema:"true 表示已达到预期条数"`
 	Actual   string  `json:"actual" jsonschema:"实际观测到的值"`
@@ -202,17 +142,11 @@ type dpiPolicyWaitData struct {
 	TimedOut bool    `json:"timed_out,omitempty" jsonschema:"true 表示 等待超时仍未达到预期"`
 }
 
-type dpiPolicyWriteData struct {
-	Changed bool   `json:"changed" jsonschema:"true 表示内容变化并已写入"`
-	SHA256  string `json:"sha256" jsonschema:"写入后哈希"`
-	File    string `json:"file" jsonschema:"写入的文件路径"`
-}
-
 type dpiPackageData struct {
 	PackageFile   string `json:"package_file" jsonschema:"安装包文件路径"`
 	ExtractDir    string `json:"extract_dir" jsonschema:"解包后的目录"`
-	InstallScript string `json:"install_script" jsonschema:"install.sh 路径，供 dpi_install 使用"`
-	UpgradeScript string `json:"upgrade_script" jsonschema:"升级脚本路径，供 dpi_upgrade 使用"`
+	InstallScript string `json:"install_script" jsonschema:"install.sh 路径"`
+	UpgradeScript string `json:"upgrade_script" jsonschema:"升级脚本路径"`
 }
 
 type dpiInstallData struct {
@@ -464,7 +398,7 @@ func dpiStartAll(c *Client, timeoutS int) (ok bool, budget int) {
 func (b *Bridge) registerDpiDeviceTools(s *mcp.Server) {
 	addTyped(s, ro("dpi_get_info",
 		"读 DPI 版本/模式/PCI",
-		"读 DPI 版本、当前模式、PCI 配置和系统版本，装前装后核验用。什么时候用：确认 DPI 是否已安装、装的什么版本、当前什么模式时。注意：这不是 socket_server 版本，桥版本用 bridge_version。未安装时各字段为空（不是错误）。返回 data{version,mode,pci,system_version}。"),
+		"读 DPI 版本、当前模式、PCI 配置和系统版本，装前装后核验用。什么时候用：确认 DPI 是否已安装、装的什么版本、当前什么模式时。未安装时各字段为空（不是错误）。返回 data{version,mode,pci,system_version}。"),
 		func(ctx context.Context, a BaseIn) Envelope[dpiInfoData] {
 			return runEnvelope[dpiInfoData](b, ctx, a, "dpi_get_info", map[string]any{}, LkNone, "", true,
 				func(c *Client) (any, error) {
@@ -478,146 +412,6 @@ func (b *Bridge) registerDpiDeviceTools(s *mcp.Server) {
 					}
 					return dpiInfoData{Version: v, Mode: m,
 						PCI: dpiPCI(c), SystemVersion: dpiSystemVersion(c)}, nil
-				})
-		})
-
-	addTyped(s, ro("dpi_get_config",
-		"读 DPI 配置文件",
-		"读 DPI 配置文件内容。什么时候用：改配置前先看现值，避免覆盖错；与 dpi_apply_config 配对使用。kind 取 xsa（xsaconf/xsa.json）| mod_cfg（模块配置文件）| xdr_template（xdrconf/rule/xdr_template.json）。返回 data{kind,file,values}。"),
-		func(ctx context.Context, a dpiConfigIn) Envelope[dpiConfigData] {
-			file := map[string]string{
-				"xsa":          dpiPath + "/xsaconf/xsa.json",
-				"xdr_template": dpiPath + "/xdrconf/rule/xdr_template.json",
-			}[a.Kind]
-			if file == "" && a.Kind != "mod_cfg" {
-				return allFailedEnvelope[dpiConfigData](a.Targets, "kind 只能是 xsa | mod_cfg | xdr_template", ErrBusiness)
-			}
-			return runEnvelope[dpiConfigData](b, ctx, a.BaseIn, "dpi_get_config",
-				map[string]any{"kind": a.Kind}, LkNone, "", true, func(c *Client) (any, error) {
-					target := file
-					if a.Kind == "mod_cfg" {
-						target = dpiPath + "/" + modfileOf(c)
-					}
-					out, err := shell(c, "cat "+shQuote(target))
-					if err != nil {
-						return nil, err
-					}
-					if code := intOf(out["code"]); code != 0 {
-						return failMap(out, fmt.Sprintf("读取 %s 失败: %s", target, out["stderr"])), nil
-					}
-					vals := map[string]any{}
-					if strings.HasSuffix(target, ".json") {
-						json.Unmarshal([]byte(fmt.Sprint(out["stdout"])), &vals)
-					} else {
-						for _, line := range strings.Split(fmt.Sprint(out["stdout"]), "\n") {
-							line = strings.TrimSpace(line)
-							if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
-								continue
-							}
-							if i := strings.Index(line, ":"); i > 0 {
-								vals[strings.TrimSpace(line[:i])] = strings.TrimSpace(line[i+1:])
-							}
-						}
-					}
-					return dpiConfigData{Kind: a.Kind, File: target, Values: vals}, nil
-				})
-		})
-
-	addTyped(s, destructive("dpi_apply_config",
-		"改 DPI 配置并重启",
-		"改 DPI 配置：新增缺失项、跳过相同项、修改不同项，只有真的改动时才重启 DPI。什么时候用：要改 xsa.json / 模块开关 / xdr 模板时；非策略类独立资产（IP 段、common.ini 等）请用 dpi_policy_write。xsa 用点号表示嵌套路径，如 {\"devinfo.province_id\": 117}；mod_cfg 如 {\"httpproto\": 1}。返回 data{changes,restarted,alive}。"),
-		func(ctx context.Context, a dpiApplyConfigIn) Envelope[dpiApplyConfigData] {
-			restartTimeout := orDefault(a.RestartTimeout, 600)
-			return runEnvelope[dpiApplyConfigData](b, ctx, a.BaseIn, "dpi_apply_config",
-				map[string]any{"xsa_keys": len(a.Xsa), "mod_cfg_keys": len(a.ModCfg)}, LkSystem, "", false,
-				func(c *Client) (any, error) {
-					changes := []string{}
-					if len(a.ModCfg) > 0 {
-						// 读不到模块文件名 / 读不到当前值时必须失败：否则 cur 为空 map，
-						// 所有键都走"缺失 → 追加"分支，把整个配置写坏，还报成功
-						// （评审 P1-2）。
-						mf, ok := modfileOfOK(c)
-						if !ok || mf == "" {
-							return nil, fmt.Errorf("读取 syscfg.json 的 modfile 失败，无法确定模块配置文件")
-						}
-						cur, err := readKVFileOK(c, dpiPath+"/"+mf)
-						if err != nil {
-							return nil, fmt.Errorf("读取模块配置文件 %s 失败: %w", mf, err)
-						}
-						for k, v := range a.ModCfg {
-							curV, has := cur[k]
-							wantV := fmt.Sprint(v)
-							switch {
-							case !has:
-								if _, err := shellOK(c, fmt.Sprintf("echo %s:%s >> %s",
-									shQuote(k), shQuote(wantV), shQuote(dpiPath+"/"+mf))); err != nil {
-									return nil, fmt.Errorf("写入 %s 失败: %w", k, err)
-								}
-								changes = append(changes, "mod_cfg."+k+": (missing) -> "+wantV)
-							case strings.TrimSpace(curV) == strings.TrimSpace(wantV):
-								// 相同不动
-							default:
-								if _, err := shellOK(c, fmt.Sprintf("sed -i 's/^%s:.*/%s:%s/' %s",
-									k, k, wantV, shQuote(dpiPath+"/"+mf))); err != nil {
-									return nil, fmt.Errorf("修改 %s 失败: %w", k, err)
-								}
-								changes = append(changes, "mod_cfg."+k+": "+curV+" -> "+wantV)
-							}
-						}
-					}
-					for _, spec := range []struct {
-						path string
-						kv   map[string]any
-						tag  string
-					}{
-						{dpiPath + "/xsaconf/xsa.json", a.Xsa, "xsa"},
-						{dpiPath + "/xdrconf/rule/xdr_template.json", a.XdrTemplate, "xdr_template"},
-					} {
-						if len(spec.kv) == 0 {
-							continue
-						}
-						doc := map[string]any{}
-						// 读失败/被杀时直接中止：把"读不到"当成空文档会让所有键走
-						// "缺失 → 新增"，把配置文件写坏还报成功（评审 P1-2）。
-						raw, err := shellOK(c, "cat "+shQuote(spec.path))
-						if err != nil {
-							return nil, fmt.Errorf("读取 %s 失败: %w", spec.path, err)
-						}
-						if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-							return nil, fmt.Errorf("解析 %s 失败: %w", spec.path, err)
-						}
-						cur := map[string]string{}
-						flattenJSON("", doc, cur)
-						changed := false
-						for k, v := range spec.kv {
-							wantV := fmt.Sprint(v)
-							if strings.TrimSpace(cur[k]) == strings.TrimSpace(wantV) {
-								continue
-							}
-							old, has := cur[k]
-							if !has {
-								old = "(missing)"
-							}
-							changes = append(changes, spec.tag+"."+k+": "+old+" -> "+wantV)
-							changed = true
-						}
-						if changed {
-							if err := setJSONPaths(c, spec.path, spec.kv); err != nil {
-								return nil, err
-							}
-						}
-					}
-					if len(changes) == 0 {
-						return dpiApplyConfigData{Changes: []string{}, Alive: true}, nil
-					}
-					if !dpiStopAll(c, restartTimeout) {
-						return map[string]any{"_error": "停止 DPI 失败，未完成重启"}, nil
-					}
-					if ok, b := dpiStartAll(c, restartTimeout); !ok {
-						return map[string]any{"_error": fmt.Sprintf("改完配置后 DPI 启动失败（实际等待 %ds，restart_timeout=%ds）", b, restartTimeout)}, nil
-					}
-					time.Sleep(5 * time.Second)
-					return dpiApplyConfigData{Changes: changes, Restarted: true, Alive: true}, nil
 				})
 		})
 
@@ -725,55 +519,6 @@ func (b *Bridge) registerDpiDeviceTools(s *mcp.Server) {
 }
 
 func (b *Bridge) registerDpiPolicyTools(s *mcp.Server) {
-	addTyped(s, ro("dpi_policy_get",
-		"读策略资产快照",
-		"读指定策略或配置资产的行内容与 sha256，覆盖前先取快照。什么时候用：改策略前留底、或核对当前策略内容时。resource_id 只能取白名单键（如 eu_plc|pcapdump|mirr|vpn_block）。返回 data{resource_id,file,rules[],rule_count,sha256}。"),
-		func(ctx context.Context, a dpiPolicyGetIn) Envelope[dpiPolicyData] {
-			file, ok := policyFiles[a.ResourceID]
-			if !ok {
-				return allFailedEnvelope[dpiPolicyData](a.Targets, "resource_id 不在白名单: "+a.ResourceID, ErrBusiness)
-			}
-			return runEnvelope[dpiPolicyData](b, ctx, a.BaseIn, "dpi_policy_get",
-				map[string]any{"resource_id": a.ResourceID}, LkNone, "", true, func(c *Client) (any, error) {
-					raw, err := readFileB64(c, file)
-					if err != nil {
-						return nil, err
-					}
-					rules := splitRuleLines(raw)
-					return dpiPolicyData{ResourceID: a.ResourceID, File: file, Rules: rules,
-						SHA256: sha256Hex([]byte(raw)), RuleCount: len(rules)}, nil
-				})
-		})
-
-	addTyped(s, write("dpi_policy_put",
-		"覆盖策略文件",
-		"整体覆盖策略文件。什么时候用：要替换某份策略的全部规则时；写非策略类资产请用 dpi_policy_write。resource_id 同 dpi_policy_get；rules 为策略行数组，空数组 = 清空策略；md5check=true 且内容未变时跳过写入。返回 data{changed,before_sha256,after_sha256,rule_count}。"),
-		func(ctx context.Context, a dpiPolicyPutIn) Envelope[dpiPolicyPutData] {
-			file, ok := policyFiles[a.ResourceID]
-			if !ok {
-				return allFailedEnvelope[dpiPolicyPutData](a.Targets, "resource_id 不在白名单: "+a.ResourceID, ErrBusiness)
-			}
-			return runEnvelope[dpiPolicyPutData](b, ctx, a.BaseIn, "dpi_policy_put",
-				map[string]any{"resource_id": a.ResourceID, "rules": len(a.Rules)}, LkNone, "", false,
-				func(c *Client) (any, error) {
-					before, _ := readFileB64(c, file)
-					content := strings.Join(a.Rules, "\n")
-					if len(a.Rules) > 0 {
-						content += "\n"
-					}
-					after := sha256Hex([]byte(content))
-					if a.MD5Check && before == content {
-						return dpiPolicyPutData{Changed: false, BeforeSHA256: sha256Hex([]byte(before)),
-							AfterSHA256: after, RuleCount: len(a.Rules)}, nil
-					}
-					if err := writeFileB64(c, file, content); err != nil {
-						return nil, err
-					}
-					return dpiPolicyPutData{Changed: true, BeforeSHA256: sha256Hex([]byte(before)),
-						AfterSHA256: after, RuleCount: len(a.Rules)}, nil
-				})
-		})
-
 	addTyped(s, ro("dpi_policy_wait",
 		"等策略加载到预期条数",
 		"等策略或 ADMS 任务加载到预期条数。什么时候用：下发策略后要确认它真的生效（而不是写完就报成功）时。kind=action 时轮询指定 marex 文件的 policy.total；kind=adms 时等 ADMS 任务完成。expected 为目标条数（0 表示等清空）；wait_s 最长等待，every_s 轮询间隔。返回 data{ready,actual,expected,timed_out,elapsed_s,samples}。"),
@@ -827,35 +572,12 @@ func (b *Bridge) registerDpiPolicyTools(s *mcp.Server) {
 				})
 		})
 
-	addTyped(s, write("dpi_policy_write",
-		"写非策略类配置资产",
-		"写非策略类配置资产：house/pcip/oversea IP 段、common.ini、access_log、xdr_filter、bzip ipsegs。什么时候用：要改这些独立配置资产时；改 xsa.json/模块开关请用 dpi_apply_config，改策略规则请用 dpi_policy_put。mode=replace 覆盖，put_if_absent 时文件已存在则不动。返回 data{changed,file,sha256}。"),
-		func(ctx context.Context, a dpiPolicyWriteIn) Envelope[dpiPolicyWriteData] {
-			file, ok := policyFiles[a.ResourceID]
-			if !ok {
-				return allFailedEnvelope[dpiPolicyWriteData](a.Targets, "resource_id 不在白名单: "+a.ResourceID, ErrBusiness)
-			}
-			mode := orDefaultStr(a.Mode, "replace")
-			return runEnvelope[dpiPolicyWriteData](b, ctx, a.BaseIn, "dpi_policy_write",
-				map[string]any{"resource_id": a.ResourceID, "mode": mode}, LkNone, "", false,
-				func(c *Client) (any, error) {
-					if mode == "put_if_absent" {
-						if st, err := fileExists(c, file); err == nil && st {
-							return dpiPolicyWriteData{Changed: false, File: file}, nil
-						}
-					}
-					if err := writeFileB64(c, file, a.Content); err != nil {
-						return nil, err
-					}
-					return dpiPolicyWriteData{Changed: true, SHA256: sha256Hex([]byte(a.Content)), File: file}, nil
-				})
-		})
 }
 
 func (b *Bridge) registerDpiInstallTools(s *mcp.Server) {
 	addTyped(s, write("dpi_prepare_package",
 		"准备 DPI 安装包",
-		"校验或下载 DPI 安装包，并按包类型分层解包。什么时候用：dpi_install / dpi_upgrade 的第一步——拿到 install_script 或 upgrade_script 路径后才能装/升。支持 ACT-DPI-EU（两层 tar）与 ACT-DPI-ISE|NSE|DSE（三层 unzip+tar）。package_path 填已有的包路径，或 local_path 指定桥本地包由本工具上传。返回 data{package_file,extract_dir,install_script,upgrade_script}。"),
+		"校验或下载 DPI 安装包，并按包类型分层解包。什么时候用：装或升级 DPI 前，先把包落到靶机并解出安装/升级脚本。支持 ACT-DPI-EU（两层 tar）与 ACT-DPI-ISE|NSE|DSE（三层 unzip+tar）。package_path 填已有的包路径，或 local_path 指定桥本地包由本工具上传。返回 data{package_file,extract_dir,install_script,upgrade_script}。"),
 		func(ctx context.Context, a dpiPreparePackageIn) Envelope[dpiPackageData] {
 			return runEnvelope[dpiPackageData](b, ctx, a.BaseIn, "dpi_prepare_package",
 				map[string]any{"ftp_ref": a.FTPRef, "local_path": a.LocalPath, "package_path": a.PackagePath},
@@ -866,7 +588,7 @@ func (b *Bridge) registerDpiInstallTools(s *mcp.Server) {
 
 	addTyped(s, destructive("dpi_install",
 		"全新安装 DPI",
-		"全新安装 DPI：备份旧程序、停旧程序、执行 install.sh、切到目标模式。什么时候用：机器上还没有 DPI、或要完全重装时；已有 DPI 要升版本请用 dpi_upgrade。前置：先用 dpi_prepare_package 拿到 install_script。最多 1 台靶机，多台请分批。install_script 填靶机上 install.sh 绝对路径；mode 留空则不切模式。返回 data{ok,version,mode,backup_path,marks}。"),
+		"全新安装 DPI：备份旧程序、停旧程序、执行 install.sh、切到目标模式。什么时候用：机器上还没有 DPI、或要完全重装时。最多 1 台靶机，多台请分批。install_script 填靶机上 install.sh 的绝对路径；mode 留空则不切模式。返回 data{ok,version,mode,backup_path,marks}。"),
 		func(ctx context.Context, a dpiInstallIn) Envelope[dpiInstallData] {
 			// 必须先按 @tag 展开再判：len(a.Targets)==1 可能展开成 N 台（评审 P1-5），
 			// 而这是会删 /opt/dpi 的不可逆操作。
@@ -883,7 +605,7 @@ func (b *Bridge) registerDpiInstallTools(s *mcp.Server) {
 
 	addTyped(s, destructive("dpi_upgrade",
 		"升级 DPI 固件",
-		"升级 DPI 固件，不是 socket_server（那个用 bridge_upgrade）。什么时候用：靶机上已有 DPI、要换固件版本时。前置：先用 dpi_prepare_package 拿到 upgrade_script。备份后执行本地升级，或 use_upgrade_system=true 交给升级系统接管，最后核对版本/模式/配置。最多 1 台靶机。返回 data{ok,version,mode,config_differences,marks}。"),
+		"升级 DPI 固件。什么时候用：靶机上已有 DPI、要换固件版本时。备份后执行本地升级，或 use_upgrade_system=true 由升级系统接管，最后核对版本/模式/配置。最多 1 台靶机。返回 data{ok,version,mode,config_differences,marks}。"),
 		func(ctx context.Context, a dpiUpgradeIn) Envelope[dpiUpgradeData] {
 			if resolved := b.resolve(a.Targets); len(resolved) > 1 {
 				return allFailedEnvelope[dpiUpgradeData](resolved, "dpi_upgrade 一次只能升 1 台，请分批", ErrBusiness)

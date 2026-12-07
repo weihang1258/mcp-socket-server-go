@@ -188,7 +188,7 @@ func (b *Bridge) registerFileTools(s *mcp.Server) {
 
 	addTyped(s, write("file_mkdir",
 		"创建远程目录",
-		"在靶机递归创建目录。什么时候用：上传文件或解压前要确保目标目录存在时。目录已存在时设备会返回失败（Python os.makedirs 语义，不幂等）——需要幂等请先用 file_stat 判断。path 填靶机绝对路径。"),
+		"在靶机递归创建目录。什么时候用：上传文件或解压前要确保目标目录存在时。目录已存在时设备会返回失败（Python os.makedirs 语义，不幂等）。path 填靶机绝对路径。"),
 		func(ctx context.Context, a filePathIn) Envelope[fileOpData] {
 			return runEnvelope[fileOpData](b, ctx, a.BaseIn, "file_mkdir", map[string]any{"path": a.Path},
 				LkFileIO, "", false, func(c *Client) (any, error) {
@@ -226,7 +226,7 @@ func (b *Bridge) registerFileTools(s *mcp.Server) {
 
 	addTyped(s, write("file_unzip",
 		"解压远程 zip",
-		"解压靶机上的 zip 文件。什么时候用：安装包或日志包需要展开时。关键语义：设备侧解压失败常仍返回 ok，因此本工具会在解压后用 file_list 复核目标目录非空，为空则判 business 失败——调用方看到失败不代表命令没跑，可能只是包损坏。password_ref 传密码引用（密码只在桥内存，不出现在参数里）。"),
+		"解压靶机上的 zip 文件。什么时候用：安装包或日志包需要展开时。关键语义：设备侧解压失败常仍返回 ok，因此本工具会在解压后复核目标目录，确认出现新文件才判成功——调用方看到失败不代表命令没跑，可能只是包损坏。password_ref 传密码引用（密码只在桥内存，不出现在参数里）。返回 data{ok,outdir,verified_by,entry_count,new_entries}。"),
 		func(ctx context.Context, a fileUnzipIn) Envelope[fileUnzipData] {
 			passwd, ok := resolvePasswordRef(a.PasswordRef)
 			if !ok {
@@ -273,7 +273,7 @@ func (b *Bridge) registerFileTools(s *mcp.Server) {
 
 	addTyped(s, ro("file_transfer",
 		"获取客户端直连靶机的传文件方法",
-		"返回靶机 IP、HTTP 文件端口及客户端本机执行的 curl 上传/下载命令。什么时候用：客户端与靶机之间传文件；客户端本地文件不能经 MCP 桥中转，必须直连靶机，文件不经过桥。本工具零网络调用、不执行传输、不探测端口。要求靶机 1.7.0+、http_port 非 0 且客户端网络可达；连接拒绝时检查配置或先 bridge_upgrade。替换命令中的路径占位符；下载保存到客户端，上传读取客户端文件。curl -f 让 HTTP 错误返回非零且不落错误页。上传后需执行权限接 shell_exec chmod +x。"),
+		"返回靶机 IP、HTTP 文件端口及客户端本机执行的 curl 上传/下载命令。什么时候用：客户端与靶机之间传文件；客户端本地文件不能经 MCP 桥中转，必须直连靶机，文件不经过桥。本工具零网络调用、不执行传输、不探测端口。要求靶机 1.7.0+、http_port 非 0 且客户端网络可达。替换命令中的路径占位符；下载保存到客户端，上传读取客户端文件。curl -f 让 HTTP 错误返回非零且不落错误页；上传后文件默认无执行权限。"),
 		func(ctx context.Context, a fileTransferIn) Envelope[fileTransferData] {
 			return fileTransferCommands(b, a)
 		})
@@ -715,7 +715,7 @@ type shellExecData struct {
 func (b *Bridge) registerShellTools(s *mcp.Server) {
 	addTyped(s, destructive("shell_exec",
 		"在靶机执行命令",
-		"在靶机执行一条命令。什么时候用：要在被连接的那台机器上执行命令时。args 填完整命令字符串，如 \"systemctl status xsa\"（不是数组）。返回 results[].data{code,stdout,stderr}；stdout 超 64KB 截断并带 stdout_truncated=true。wait=false 为异步执行不返回回显。大段脚本或文件请先按 file_transfer 返回的 curl 方法上传再执行，不要经命令内嵌。env 禁止传密码或 Token——凭据由桥本地配置读取。"),
+		"在靶机执行一条命令。什么时候用：要在被连接的那台机器上执行命令时。args 填完整命令字符串，如 \"systemctl status xsa\"（不是数组）。返回 results[].data{code,stdout,stderr}；stdout 超 64KB 截断并带 stdout_truncated=true。wait=false 为异步执行不返回回显。大段脚本或文件不要经命令内联，命令长度有上限且易被 shell 转义破坏。env 禁止传密码或 Token——凭据由桥本地配置读取。"),
 		func(ctx context.Context, a shellExecIn) Envelope[shellExecData] {
 			wait := true
 			if a.Wait != nil {

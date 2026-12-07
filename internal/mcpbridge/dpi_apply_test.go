@@ -1,7 +1,7 @@
 package mcpbridge
 
-// dpi_apply_config 读不到模块配置时必须失败：
-// 原实现把"读不到"当空 map，所有键走"缺失 → 追加"，把配置写坏还报成功（评审 P1-2）。
+// 模块配置读写：读不到配置时必须失败，不能把"读不到"当空 map 去写。
+// （原 dpi_apply_config 的 P1-2 回归，迁到 dpi_module_config。）
 
 import (
 	"context"
@@ -10,8 +10,7 @@ import (
 	"testing"
 )
 
-func TestApplyConfigFailsWhenModfileUnreadable(t *testing.T) {
-	// syscfg.json 读不到（命令被杀）→ modfileOf 失败 → 必须报错，且不能写出任何东西
+func TestModuleConfigFailsWhenModfileUnreadable(t *testing.T) {
 	m := newMockServer(t, func(dt int32, payload []byte, w *mockConnIO) {
 		switch dt {
 		case 14:
@@ -28,11 +27,7 @@ func TestApplyConfigFailsWhenModfileUnreadable(t *testing.T) {
 	})
 	raw := newTestBridge(t).runBatchResults(context.Background(), []string{m.Addr}, portOf(m.Addr),
 		LkSystem, "", false, 10, func(c *Client) (any, error) {
-			mf, ok := modfileOfOK(c)
-			if !ok || mf == "" {
-				return nil, errStr("读取 syscfg.json 的 modfile 失败，无法确定模块配置文件")
-			}
-			return dpiApplyConfigData{Alive: true}, nil
+			return moduleConfigSet(c, "", map[string]any{"httpproto": 1})
 		})
 	if raw[0].Ok {
 		t.Fatalf("读不到 modfile 却报成功: %+v", raw[0])
@@ -41,10 +36,6 @@ func TestApplyConfigFailsWhenModfileUnreadable(t *testing.T) {
 		t.Fatalf("失败原因应指出 modfile: %q", raw[0].Err)
 	}
 }
-
-type errStr string
-
-func (e errStr) Error() string { return string(e) }
 
 // upgradeViaSystem 轮询命令被杀时不得判"脚本已结束"。
 func TestUpgradeViaSystemPollKilledIsError(t *testing.T) {

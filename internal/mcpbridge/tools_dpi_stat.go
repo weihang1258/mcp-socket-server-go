@@ -42,10 +42,10 @@ var statKinds = map[string]statKind{
 	"proto_app":     {file: shmXsa + "proto.app.stat", mode: "header"},
 
 	// —— key: value 逐行 ——
-	"flow":           {file: shmXsa + "flow.stat", cmd: "cat " + shmXsa + "flow.stat | grep all -A 70", mode: "kv"},
+	"flow": {file: shmXsa + "flow.stat", cmd: "cat " + shmXsa + "flow.stat | grep all -A 70", mode: "kv"},
 	// wait_flow 场景专用（业务答复 Q2）：concurrent_cnt 在文件 113 行，
 	// `grep all -A 70` 窗口会随文件增长断掉；等流超时走直取
-	"flow_wait": {file: shmXsa + "flow.stat", cmd: "cat " + shmXsa + "flow.stat | grep concurrent_cnt", mode: "kv"},
+	"flow_wait":      {file: shmXsa + "flow.stat", cmd: "cat " + shmXsa + "flow.stat | grep concurrent_cnt", mode: "kv"},
 	"eu_urlnode":     {file: shmXsa + "eu_urlnode.stat", cmd: "cat " + shmXsa + "eu_urlnode.stat | grep all -A20", mode: "kv"},
 	"eu_restore":     {file: shmXsa + "eu_restore.stat", cmd: "cat " + shmXsa + "eu_restore.stat | grep 'all$' -A30", mode: "kv"},
 	"eu_policy":      {file: shmXsa + "eu_policy.stat", cmd: "cat " + shmXsa + "eu_policy.stat | grep all -A30", mode: "kv"},
@@ -97,7 +97,7 @@ type dpiReadStatIn struct {
 
 type dpiWaitStatIn struct {
 	BaseIn
-	Kind     string `json:"kind" jsonschema:"状态种类，同 dpi_read_stat（raw_text 除外——兜底无结构化字段，不能等）；flow 等流超时用 flow_wait（concurrent_cnt 直取，不受 grep 窗口限制）"`
+	Kind     string `json:"kind" jsonschema:"状态种类：xrt|xrtinfo|port_for_snmp|httpxdr|xdrtxtlog|xdrtxtlog2|eublock|proto_app|flow|flow_wait|eu_urlnode|eu_restore|eu_policy|adms_idc_debug|eu_output|mirrorvlan|pcapdump|uploadfile|msgtask|datarpt|datarpt_conn|commem|marex|time_main|tcpsegment|ring|malicious|evilblock|proto_public|mirrorvlan_limit|pcapdump_storage|eu_overseaip|sysinfo|ext_xrt；flow 等流超时用 flow_wait"`
 	Resource string `json:"resource,omitempty" jsonschema:"仅 kind 为 marex 用"`
 	Path     string `json:"path,omitempty" jsonschema:"覆盖默认文件路径"`
 	Field    string `json:"field" jsonschema:"要轮询的指标：row 名,或 row.字段名（如 all.fopen_ok；detail.all.marex_amt_loss 这类多段也支持）"`
@@ -118,9 +118,9 @@ type dpiCleanStatIn struct {
 }
 
 type dpiCleanStatData struct {
-	Cleaned  bool   `json:"cleaned" jsonschema:"true 表示 状态已清空（xrt total==0 且流已超时）"`
-	Rounds   int    `json:"rounds" jsonschema:"实际执行的轮数"`
-	LastRx   string `json:"last_rx" jsonschema:"最后一次采到的 xrt total 收包数"`
+	Cleaned  bool    `json:"cleaned" jsonschema:"true 表示 状态已清空（xrt total==0 且流已超时）"`
+	Rounds   int     `json:"rounds" jsonschema:"实际执行的轮数"`
+	LastRx   string  `json:"last_rx" jsonschema:"最后一次采到的 xrt total 收包数"`
 	ElapsedS float64 `json:"elapsed_s" jsonschema:"总耗时秒数"`
 }
 
@@ -738,7 +738,7 @@ func compareValues(actual, want, op string) bool {
 func (b *Bridge) registerDpiStatTools(s *mcp.Server) {
 	addTyped(s, ro("dpi_read_stat",
 		"读 DPI 状态文件",
-		"按 kind 读 DPI 状态文件并解析成统一行结构，只读不判定。什么时候用：要看当前值（一次性快照）时用它；要等某个值变化到目标请用 dpi_wait_stat。kind 可选 35 种（见参数说明，含 tcpsegment/ring/malicious/evilblock/proto_public/mirrorvlan_limit/pcapdump_storage/eu_overseaip/sysinfo/ext_xrt、flow_wait（concurrent_cnt 直取）与 raw_text 兜底——raw_text 需 path 传任意 .stat 绝对路径，按行号原样返回）。返回 data{kind,file,rows[],count,truncated}，rows 每项含 name 与 fields。"),
+		"按 kind 读 DPI 状态文件并解析成统一行结构，只读不判定。什么时候用：要看某个状态文件当前值的一次性快照。kind 可选 35 种（见参数说明，含 tcpsegment/ring/malicious/evilblock/proto_public/mirrorvlan_limit/pcapdump_storage/eu_overseaip/sysinfo/ext_xrt、flow_wait（concurrent_cnt 直取）与 raw_text 兜底——raw_text 需 path 传任意 .stat 绝对路径，按行号原样返回）。返回 data{kind,file,rows[],count,truncated}，rows 每项含 name 与 fields。"),
 		func(ctx context.Context, a dpiReadStatIn) Envelope[StatData] {
 			// 方案 §7：marex（固定 touch + sleep 4）与 eu_output（grep 后解析）给 30 秒
 			if a.Timeout == 0 && (a.Kind == "marex" || a.Kind == "eu_output") {
@@ -753,7 +753,7 @@ func (b *Bridge) registerDpiStatTools(s *mcp.Server) {
 
 	addTyped(s, ro("dpi_wait_stat",
 		"等 DPI 指标到目标值",
-		"轮询单个 DPI 指标直到达到目标值。什么时候用：下发策略或起停 DPI 后，要确认某指标确实变了（而不是立刻读一次碰运气）时。与 dpi_read_stat 的区别：read 读一次，wait 轮询到满足条件或超时。field 支持 row.字段名（如 \"all.fopen_ok\"、\"detail.all.marex_amt_loss\"；裸 row 名仅该行只有一个字段时可寻址，多字段行必须写 row.字段）；operator 取 eq/ne/gte/lte；value 为目标值，wait_s 为最长等待，every_s 为轮询间隔。"),
+		"轮询单个 DPI 指标直到达到目标值或超时。什么时候用：起停 DPI 或下发配置后，要确认某指标确实变了，而不是读一次碰运气。field 支持 row.字段名（如 \"all.fopen_ok\"、\"detail.all.marex_amt_loss\"；裸 row 名仅该行只有一个字段时可寻址，多字段行必须写 row.字段）；operator 取 eq/ne/gte/lte；value 为目标值，wait_s 为最长等待，every_s 为轮询间隔。返回 data{ready,actual,expected,timed_out,elapsed_s,samples}。"),
 		func(ctx context.Context, a dpiWaitStatIn) Envelope[dpiWaitStatData] {
 			every := orDefault(a.EveryS, 2)
 			wait := orDefault(a.WaitS, 60)
@@ -861,7 +861,7 @@ func (b *Bridge) registerDpiStatTools(s *mcp.Server) {
 
 	addTyped(s, destructive("dpi_clean_stat",
 		"清空 DPI 状态",
-		"执行 /opt/dpi/cmdmsg xsa 1 清空 DPI 统计，等 flow.stat concurrent_cnt 降为 0（流超时），再校验 xrt.stat total 收包为 0；不满足则重新下发并重试，对齐 Python clean_stat（dpi.py:190）的三轮编排。什么时候用：压测/回放前把计数器归零，让新一轮数据不被上一轮污染。总耗时约 rounds×(round_timeout_s+5) 秒，加大入参 round_timeout_s/rounds 时须同步加大工具 timeout 参数（缺省 300 够 60×3 用）。返回 data{cleaned,rounds,last_rx,elapsed_s}。"),
+		"执行 /opt/dpi/cmdmsg xsa 1 清空 DPI 统计，等 flow.stat concurrent_cnt 降为 0（流超时），再校验 xrt.stat total 收包为 0；不满足则重新下发并重试。什么时候用：压测/回放前把计数器归零，让新一轮数据不被上一轮污染。总耗时约 rounds×(round_timeout_s+5) 秒，加大入参 round_timeout_s/rounds 时须同步加大工具 timeout 参数（缺省 300 够 60×3 用）。返回 data{cleaned,rounds,last_rx,elapsed_s}。"),
 		func(ctx context.Context, a dpiCleanStatIn) Envelope[dpiCleanStatData] {
 			timeout := orDefault(a.RoundTimeoutS, 60)
 			rounds := orDefault(a.Rounds, 3)

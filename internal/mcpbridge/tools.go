@@ -112,7 +112,7 @@ func mustAudit(path string, days int) *Audit {
 }
 
 // BridgeVersion initialize serverInfo 桥版本序列（与 dt14 靶机版本分离，§0）。
-var BridgeVersion = "0.6.0"
+var BridgeVersion = "0.7.0"
 
 // resolve @tag 展开（registry nil 兜底直通）。
 func (b *Bridge) resolve(targets []string) []string {
@@ -340,6 +340,7 @@ func (b *Bridge) RegisterTools(s *mcp.Server) {
 	b.registerDpiStatTools(s)
 	b.registerDpiDeviceTools(s)
 	b.registerDpiPolicyTools(s)
+	b.registerDpiConfigTools(s)
 	b.registerDpiInstallTools(s)
 	b.registerBridgeTools(s)
 	b.registerIPDBTools(s)
