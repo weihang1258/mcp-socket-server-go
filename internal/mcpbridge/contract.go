@@ -24,7 +24,7 @@ import (
 type BaseIn struct {
 	Targets     []string `json:"targets" jsonschema:"必填。靶机列表：裸 IP / host:port / @tag"`
 	Port        int      `json:"port,omitempty" jsonschema:"靶机 socket_server TCP 端口（缺省 9000）"`
-	Timeout     int      `json:"timeout,omitempty" jsonschema:"单靶机总耗时上限（秒），缺省见工具描述"`
+	Timeout     int      `json:"timeout,omitempty" jsonschema:"单靶机总耗时上限（秒），缺省 60（shell_exec 等工具在自己描述里另有缺省值）"`
 	Description string   `json:"description,omitempty" jsonschema:"一句话说明本次调用的目的（进审计与界面），不超过 50 字"`
 }
 

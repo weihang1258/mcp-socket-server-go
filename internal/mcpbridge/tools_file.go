@@ -715,7 +715,9 @@ type shellExecData struct {
 func (b *Bridge) registerShellTools(s *mcp.Server) {
 	addTyped(s, destructive("shell_exec",
 		"在靶机执行命令",
-		"在靶机执行一条命令。什么时候用：要在被连接的那台机器上执行命令时。args 填完整命令字符串，如 \"systemctl status xsa\"（不是数组）。返回 results[].data{code,stdout,stderr}；stdout 超 64KB 截断并带 stdout_truncated=true。wait=false 为异步执行不返回回显。大段脚本或文件不要经命令内联，命令长度有上限且易被 shell 转义破坏。env 禁止传密码或 Token——凭据由桥本地配置读取。"),
+		"在靶机执行一条命令。什么时候用：要在被连接的那台机器上执行命令时。args 填完整命令字符串，如 \"systemctl status xsa\"（不是数组）。返回 results[].data{code,stdout,stderr}；stdout 超 64KB 截断并带 stdout_truncated=true。wait=false 为异步执行不返回回显。大段脚本或文件不要经命令内联，命令长度有上限且易被 shell 转义破坏。env 禁止传密码或 Token——凭据由桥本地配置读取。" +
+			"**超时**：timeout 是本工具自己的上限，缺省 60 秒，可显式调大（wait=false 时压到 15 秒）；到点返回 timeout=true 并终止命令。这不是系统硬限制。" +
+			"**并发**：同一靶机的 shell 类调用互斥（锁类 shell），任务执行期间不能再并发调试；冲突时报「锁类 shell 冲突」，需等前一个结束。"),
 		func(ctx context.Context, a shellExecIn) Envelope[shellExecData] {
 			wait := true
 			if a.Wait != nil {
