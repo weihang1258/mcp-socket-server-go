@@ -10,6 +10,20 @@ import (
 	"time"
 )
 
+// 回归：--disable-gpu + --disable-software-rasterizer + --single-process 在
+// chromium 71 上渲染真实页面时必崩（真机 183 实测三参数同在 0/3、去任一 3/3）。
+// software-rasterizer 已从 pythonChromeArgs 摘除；这条守住它不被"对齐 Python"搬回来。
+func TestChromeArgsNoRasterizerCombo(t *testing.T) {
+	for _, a := range pythonChromeArgs {
+		if a == "--disable-software-rasterizer" {
+			t.Fatalf("--disable-software-rasterizer 不得与 --disable-gpu/--single-process 同用（chromium 71 渲染阶段 _exit(1)）")
+		}
+	}
+	if len(pythonChromeArgs) != 10 {
+		t.Fatalf("参数数应为 10（boce.py 11 项去掉 software-rasterizer），实际 %d", len(pythonChromeArgs))
+	}
+}
+
 // 真机验收（设计 §9.4）：chromedp 驱动真实 chromium 走重定向链。
 // 需要 /opt/socket/chrome-linux/chrome（或 SOCKETSTACK_TEST_CHROMIUM）。
 func TestRealBoceRedirectE2E(t *testing.T) {

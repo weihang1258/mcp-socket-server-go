@@ -30,11 +30,15 @@ var (
 	browserExecPath string
 )
 
-// pythonChromeArgs boce.py:201-213 的 11 个启动参数（headless 由 allocator 另加）。
+// pythonChromeArgs boce.py:201-213 的启动参数（headless 由 allocator 另加）。
+// 有意去掉 boce.py 的 --disable-software-rasterizer：它和 --disable-gpu、
+// --single-process 三者同时存在时，chromium 71 在真实页面渲染阶段 GPU channel
+// 初始化失败并 _exit(1)（真机 10.12.131.183 复现：三参数同在 0/3，去掉任一项 3/3）。
+// 崩溃表现为 "[拨测] goto 异常: browser process exited: exit status 1: context canceled"，
+// count=N 时只有首轮侥幸成功、其余全败（success 恒为 1）。
 var pythonChromeArgs = []string{
 	"--no-sandbox",
 	"--disable-gpu",
-	"--disable-software-rasterizer",
 	"--disable-dev-shm-usage",
 	"--disable-setuid-sandbox",
 	"--single-process",
