@@ -192,6 +192,17 @@ func runSingleOnce(chromiumPath, url string, timeout int, mode string) (bool, bo
 	}
 	tabCtx, cancel := chromedp.NewContext(bctx)
 	defer cancel()
+	// 建标签页必须落在预算之外：chromedp.NewContext 只是包一层 ctx，真正建
+	// target 发生在第一次用它的动作里（Events/Run 内的 initContextTarget）——
+	// 真机 183 实测 100 并发时建标签页耗时中位 2.4s，若把 timeout 预算从
+	// NewContext 处就开始计，导航还没开始预算已经烧光（日志表现为
+	// 「耗时 0.00s、发起 0 次 request、context deadline exceeded」）。
+	// Python boce.py:334-336 的 asyncio.wait_for 只包 page.goto，
+	// newPage() 在 wait_for 之外，语义与本处一致。
+	if _, err := chromedp.Run[chromedp.Void](tabCtx, chromedp.Steps()); err != nil {
+		log.Printf("[拨测] 新建标签页失败: %v", err)
+		return false, isConnClosedErr(err)
+	}
 	ctx, cancel2 := context.WithTimeout(tabCtx, time.Duration(timeout)*time.Second)
 	defer cancel2()
 
