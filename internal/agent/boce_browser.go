@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -255,9 +256,14 @@ func runSingleOnce(chromiumPath, url string, timeout int, mode string) (bool, bo
 	}()
 
 	start := time.Now()
-	// 对齐 pyppeteer waitUntil='domcontentloaded'：Navigate 默认等 load 事件；
+	// 对齐 pyppeteer waitUntil='domcontentloaded'：python 等的是主帧生命周期
+	// DOMContentLoaded（navigator_watcher.py: `'domcontentloaded': 'DOMContentLoaded'`，
+	// 且要求 frame loaderId 已换新），不是 chromedp.Navigate 默认的 load 事件。
+	// 差别在媒体文件上最明显：直接访问 .mp4/.ogg 时 load 阶段被 chromium 中止，
+	// 旧实现拿到 ERR_ABORTED 就立刻判定（此刻只发出 1 个 request → 恒判失败），
+	// 真机 147 实测 Go 1/6 成功、原版 pyppeteer 5/5 成功且各发 3 个 request。
 	// 不用 WaitReady("document")（非 CSS 选择器，会挂到 ctx 超时——真机实测 30s）
-	_, err = chromedp.Run[chromedp.Void](ctx, chromedp.Navigate(url))
+	_, err = chromedp.Run[chromedp.Void](ctx, navigateDomContent(url))
 	if err != nil {
 		if strings.Contains(err.Error(), "ERR_TOO_MANY_REDIRECTS") {
 			log.Printf("[拨测] 检测到循环重定向") // 仅日志，非判定条件（对齐 Python）
@@ -277,4 +283,46 @@ func runSingleOnce(chromiumPath, url string, timeout int, mode string) (bool, bo
 	<-done
 	<-done2
 	return ok, isConnClosedErr(err)
+}
+
+// navigateDomContent 提交导航并等主帧的 DOMContentLoaded，对齐
+// pyppeteer goto(waitUntil='domcontentloaded')（navigator_watcher.py）：
+//   - Page.navigate 的 errorText 立即报错（原版 goto 也在提交处抛）；
+//   - 之后不等 load 事件：直接访问媒体文件时 load 阶段会被 chromium 中止
+//     （ERR_ABORTED），等 load 就会提前失败、判 0 跳转 1 request → 恒判失败。
+//     真机 147 实测：Go 旧实现 1/6 成功，原版 pyppeteer 5/5 成功。
+//   - 只认「loaderId 已换新」的主帧 DOMContentLoaded，对齐原版
+//     `_frame._loaderId == self._initialLoaderId` 时直接 return 的语义。
+func navigateDomContent(urlstr string) chromedp.Action[chromedp.Void] {
+	return func(ctx context.Context, t *chromedp.Target) (chromedp.Void, error) {
+		var mainFrame cdp.FrameID
+		var initialLoader cdp.LoaderID
+		if tree, err := cdp.Call(ctx, t, page.GetFrameTree, cdp.Empty{}); err == nil &&
+			tree.FrameTree != nil && tree.FrameTree.Frame != nil {
+			mainFrame = tree.FrameTree.Frame.ID
+			initialLoader = tree.FrameTree.Frame.LoaderID
+		}
+		// 先订阅再导航：Subscribe 返回即开始缓冲，不会漏掉 DOMContentLoaded
+		lifecycle := cdp.Events(ctx, t, page.LifecycleEvent)
+		res, err := cdp.Call(ctx, t, page.Navigate, page.NavigateParams{URL: urlstr})
+		if err != nil {
+			return chromedp.Void{}, err
+		}
+		if res.ErrorText != "" {
+			return chromedp.Void{}, &chromedp.LoadError{ErrorText: res.ErrorText}
+		}
+		for ev, err := range lifecycle {
+			if err != nil {
+				return chromedp.Void{}, err // ctx 到期（原版 Navigation Timeout）
+			}
+			if ev.Name != "DOMContentLoaded" || ev.LoaderID == "" || ev.LoaderID == initialLoader {
+				continue
+			}
+			if mainFrame != "" && ev.FrameID != mainFrame {
+				continue // 只认主帧（原版 _checkLifecycle 从 _frame 起算）
+			}
+			return chromedp.Void{}, nil
+		}
+		return chromedp.Void{}, ctx.Err()
+	}
 }
