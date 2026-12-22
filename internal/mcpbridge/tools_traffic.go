@@ -221,21 +221,6 @@ func (b *Bridge) registerCaptureTools(s *mcp.Server) {
 		})
 }
 
-// probeInner 浏览器侧单次导航预算。封堵走纯 HTTP，3 秒够用（原版语义）；
-// 重定向/弹窗走 chromium 导航，缺省 10 秒——原版 boce.py 的 3 秒只在低并发成立，
-// 真机实测 8 核 count=100：3 秒 32~44/100、10 秒 100/100。
-func probeInner(to int, mode string) int {
-	inner := to - 10
-	floor := 3
-	if mode != "封堵" {
-		floor = 10
-	}
-	if inner < floor {
-		inner = floor
-	}
-	return inner
-}
-
 func (b *Bridge) registerTrafficTools(s *mcp.Server) {
 	addTyped(s, destructive("replay_run",
 		"回放 pcap 流量",
@@ -309,7 +294,10 @@ func (b *Bridge) registerTrafficTools(s *mcp.Server) {
 			if to < 10 {
 				return allFailedEnvelope[probeData](a.Targets, "timeout 至少 10 秒", ErrBusiness)
 			}
-			inner := probeInner(to, orDefaultStr(a.Mode, "封堵"))
+			inner := to - 10
+			if inner < 3 {
+				inner = 3
+			}
 			a.Timeout = to + 10 // 桥侧 socket 预算比内部宽 10 秒
 			return runEnvelope[probeData](b, ctx, a.BaseIn, "probe_visit",
 				map[string]any{"url": a.URL, "count": orDefault(a.Count, 1), "mode": orDefaultStr(a.Mode, "封堵")},
