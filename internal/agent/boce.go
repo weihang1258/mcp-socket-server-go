@@ -136,8 +136,8 @@ func boceExec(payload []byte) ([]byte, error) {
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, err
 	}
-	// 缺省键对齐 Python boce() 签名（boce.py:460）：count=1 / timeout=3 / mode="封堵"。
-	// 显式 count<=0 → range(count) 空 → total=0（Python run_multiple 空结果集）。
+	// 缺省键对齐 Python boce() 签名（boce.py:460）：count=1 / mode="封堵"。
+	// timeout 缺省见下方按 mode 分流。显式 count<=0 → range(count) 空 → total=0。
 	count := 1
 	if _, ok := raw["count"]; ok {
 		count = req.Count
@@ -145,13 +145,18 @@ func boceExec(payload []byte) ([]byte, error) {
 			count = 0
 		}
 	}
-	timeout := 3
-	if _, ok := raw["timeout"]; ok {
-		timeout = req.Timeout
-	}
 	mode := "封堵"
 	if _, ok := raw["mode"]; ok {
 		mode = req.Mode
+	}
+	// 缺省 timeout：封堵是纯 HTTP，原版 3 秒够用；重定向/弹窗走 chromium 导航，
+	// 3 秒只在低并发成立（真机 8 核实测 count=100：3 秒 32~44/100、10 秒 100/100）。
+	timeout := 3
+	if mode != "封堵" {
+		timeout = 10
+	}
+	if _, ok := raw["timeout"]; ok {
+		timeout = req.Timeout
 	}
 
 	// chromium 预检链（全模式执行，对齐 handlers.py 顺序）；chromium_path 键缺失才走默认，

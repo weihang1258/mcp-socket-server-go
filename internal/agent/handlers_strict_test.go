@@ -300,8 +300,8 @@ func TestListenDeadInstanceRestartsOldConfig(t *testing.T) {
 	stopListenForTest()
 }
 
-// dt131 缺省键对齐 boce() 签名（boce.py:460）：缺 mode → 封堵；缺 timeout → 3；
-// 缺 count → 1；thread_count 校验仅封堵分支（审查 P0-2/P0-3/P1-1/P1-2）
+// dt131 缺省键对齐 boce() 签名（boce.py:460）：缺 mode → 封堵；缺 count → 1；
+// 缺 timeout → 封堵 3 秒、重定向/弹窗 10 秒；thread_count 校验仅封堵分支
 func TestBoceDefaultsAndModeDispatch(t *testing.T) {
 	cs := &ConnState{}
 	// 缺 mode → 封堵路径（127.0.0.1:1 连接拒绝 → 全败，total=1）
