@@ -34,7 +34,7 @@ type replayIn struct {
 	DownlinkIface string   `json:"downlink_iface,omitempty" jsonschema:"下行物理网卡名；单臂回放可与上行相同"`
 	UplinkVlan    *int     `json:"uplink_vlan,omitempty" jsonschema:"VLAN ID（可选，不给则不打 VLAN 标）"`
 	DownlinkVlan  *int     `json:"downlink_vlan,omitempty" jsonschema:"VLAN ID（1-4094）；不给则不打 VLAN 标"`
-	Mbps          *int     `json:"mbps,omitempty" jsonschema:"回放限速 Mbps；不传 为 缺省 50；显式传 0 为 不限速（会打满网口）"`
+	Mbps          *float64 `json:"mbps,omitempty" jsonschema:"回放限速 Mbps，支持小数（如 0.2）；不传 为 缺省 50；显式传 0 为 不限速（会打满网口）"`
 	ForceIPSrc    string   `json:"force_ip_src,omitempty" jsonschema:"强制替换源 IP（可选）"`
 	ForceIPDst    string   `json:"force_ip_dst,omitempty" jsonschema:"强制替换目的 IP（可选）"`
 	ForceSport    int      `json:"force_sport,omitempty" jsonschema:"强制替换源端口（0 为 不改写）"`
@@ -259,11 +259,11 @@ func (b *Bridge) registerTrafficTools(s *mcp.Server) {
 				x := uint16(*a.DownlinkVlan)
 				downV = &x
 			}
-			mbps := 50 // 原 core/pcap.py:19 的业务缺省
+			mbps := 50.0 // 原 core/pcap.py:19 的业务缺省
 			if a.Mbps != nil {
 				mbps = *a.Mbps // 显式 0 = 不限速（agent 侧 r.mbps>0 才限速）
 			}
-			log.Printf("replay_run CALLED: targets=%v pcaps=%v uplink=%s mbps=%d", a.Targets, a.Pcaps, a.UplinkIface, mbps)
+			log.Printf("replay_run CALLED: targets=%v pcaps=%v uplink=%s mbps=%v", a.Targets, a.Pcaps, a.UplinkIface, mbps)
 			return runEnvelope[map[string]any](b, ctx, a.BaseIn, "replay_run",
 				map[string]any{"pcaps": a.Pcaps, "uplink_iface": a.UplinkIface, "downlink_iface": a.DownlinkIface, "mbps": mbps},
 				LkReplay, "", false, func(c *Client) (any, error) {

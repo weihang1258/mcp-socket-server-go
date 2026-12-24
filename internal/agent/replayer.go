@@ -50,7 +50,7 @@ type flowInfo5 struct {
 type replayer struct {
 	upIface, downIface     string
 	upVlan, downVlan       *uint16
-	mbps                   int
+	mbps                   float64
 	forceIpSrc, forceIpDst *string
 	forceSport, forceDport *uint16
 	forceBuildFlow         bool
@@ -558,7 +558,7 @@ func replayFiles(payload []byte) ([]byte, error) {
 		DownIface  string   `json:"downlink_iface"`
 		UpVlan     *uint16  `json:"uplink_vlan"`
 		DownVlan   *uint16  `json:"downlink_vlan"`
-		Mbps       int      `json:"mbps"`
+		Mbps       float64  `json:"mbps"`
 		ForceIpSrc *string  `json:"force_ip_src"`
 		ForceIpDst *string  `json:"force_ip_dst"`
 		ForceSport *uint16  `json:"force_sport"`
@@ -643,7 +643,7 @@ type replayStats struct {
 	DownlinkBytes   int     `json:"downlink_bytes"`
 	FlowCount       int     `json:"flow_count"`
 	DurationSeconds float64 `json:"duration_seconds"`
-	TargetMbps      int     `json:"target_mbps"`
+	TargetMbps      float64 `json:"target_mbps"`
 	ActualMbps      float64 `json:"actual_mbps"`
 }
 

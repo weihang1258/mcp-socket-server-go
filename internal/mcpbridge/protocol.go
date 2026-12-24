@@ -493,7 +493,7 @@ func (c *Client) BoceRun(url string, count, interval, threadCount, timeout int, 
 }
 
 // ReplayRun dt0：status=error → 抛错。
-func (c *Client) ReplayRun(pcaps []string, upIface, downIface string, upVlan, downVlan *uint16, mbps int,
+func (c *Client) ReplayRun(pcaps []string, upIface, downIface string, upVlan, downVlan *uint16, mbps float64,
 	forceIpSrc, forceIpDst *string, forceSport, forceDport *uint16) (map[string]any, error) {
 	payload := map[string]any{"pcaps": pcaps, "uplink_iface": upIface, "downlink_iface": downIface, "mbps": mbps}
 	if v := c.agentTimeoutS(); v > 0 && c.supportsTimeoutS() {
