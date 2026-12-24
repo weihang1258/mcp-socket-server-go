@@ -114,12 +114,20 @@ func boceBrowser(payload []byte, mode string, count, timeout int) ([]byte, error
 	// Python boce.py:401-407 `asyncio.gather(*tasks)` —— count 次拨测是**并行**的。
 	// 串行 for 循环会让 count=100 耗时 ≈ count×(goto+3s)，直接撞穿桥的 timeout+10；
 	// 并发后总耗时≈单次耗时，与 Python 对齐。
+	// 但并发必须有上限：count=100 时 100 个标签页同时建，在 --single-process 的
+	// chromium 里排队，「建标签页」一步就要 2.7s（真机 183 实测 tab med 2752ms），
+	// 把 timeout 预算吃光 → 导航还没开始就超时（count=100 timeout=3 只有 70/100）。
+	// 限到 30 后同机同参数 100/100 连续 11 轮通过，总耗时 6.0s 反而比不限并发的 7.3s 短。
+	// 上限只管「同时在跑的标签页数」，不是串行：count 次仍全并行提交、按窗口放行。
+	sem := make(chan struct{}, min(count, boceBrowserMaxParallel))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	for i := 0; i < count; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			ok := boceRunOnceFn(chromium, req.Url, timeout, mode)
 			mu.Lock()
 			if ok {
@@ -140,6 +148,12 @@ func boceBrowser(payload []byte, mode string, count, timeout int) ([]byte, error
 		SuccessRatio: fmt.Sprintf("%.2f%%", ratio),
 	}), nil
 }
+
+// boceBrowserMaxParallel 重定向模式的标签页并发上限。见 boceBrowser 内注释：
+// 不限并发时 count=100 的建标签页耗时（183 上 2.7s）会吃掉 timeout 预算。
+// 真机 183 实测 2/3/5/8/10/15/20/30/40/50/60/80 全档 100/100，取 30 留余量
+// 给更慢的机器（147 比 183 快 2.3-3.3 倍，183 是较慢的一侧）。
+const boceBrowserMaxParallel = 30
 
 // boceRunOnceFn 单次拨测注入点（测试用；生产恒 runSingleRedirect）。
 var boceRunOnceFn = runSingleRedirect
@@ -212,9 +226,18 @@ func runSingleOnce(chromiumPath, url string, timeout int, mode string) (bool, bo
 	requests := 0
 	sawMain := false
 
+	// 事件订阅必须独立于导航 timeout 预算：Python 把 page.on('framenavigated')/
+	// page.on('request') 挂在 page 上，asyncio.wait_for 只包 page.goto，
+	// goto 之后的 sleep(3) 里 request 照常计数（boce.py:333-341）。
+	// 共用 timeout ctx 时，导航越慢订阅越先到期，判定窗口内的 request 全漏计，
+	// requests>1 恒不成立 → 导航成功也判失败。真机 183 count=100 timeout=3 实测：
+	// 共用 45/52 次误判，分离后 0/0。
+	evCtx, evCancel := context.WithCancel(tabCtx)
+	defer evCancel()
+
 	// 先订阅（SDK 缓冲事件，导航后消费也能看到；对齐 example_test.go:261 注释）
-	navigated := chromedp.Events(ctx, page.FrameNavigated)
-	requestsEv := chromedp.Events(ctx, network.RequestWillBeSent)
+	navigated := chromedp.Events(evCtx, page.FrameNavigated)
+	requestsEv := chromedp.Events(evCtx, network.RequestWillBeSent)
 	done := make(chan struct{})
 	done2 := make(chan struct{})
 	go func() {
@@ -279,9 +302,10 @@ func runSingleOnce(chromiumPath, url string, timeout int, mode string) (bool, bo
 	ok := jumped || requests > 1
 	mu.Unlock()
 	log.Printf("[拨测] 本次 run_single 共发起 %d 次 request, 耗时 %.2fs", requests, time.Since(start).Seconds())
-	cancel2()
+	evCancel()
 	<-done
 	<-done2
+	cancel2()
 	return ok, isConnClosedErr(err)
 }
 
