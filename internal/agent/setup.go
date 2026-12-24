@@ -12,7 +12,8 @@ import (
 // SetupEnvironment serve 启动环境初始化（__init__.py setup_environment 移植）：
 // 日志（显式 > SOCKET_SERVER_LOG > /var/log/socket_server.log；目录缺失跳过文件 handler）→
 // rmem/wmem_max≥32MB → java PATH+JAVA_HOME（找到 java 才写，硬编码不校验存在）→
-// 防火墙关闭命令组逐条。PLAYWRIGHT_BROWSERS_PATH 为 PyInstaller 专有，删除（§12#9）。
+// SELinux 关闭（防火墙命令组已按用户要求停用，不动本机防火墙配置）。
+// PLAYWRIGHT_BROWSERS_PATH 为 PyInstaller 专有，删除（§12#9）。
 
 // DefaultLogPath agent 的默认日志路径（未显式指定、无 env 时使用）。
 // svc.LogrotateContent 也引用它对应的字面量——两处必须一致，否则轮转配置
@@ -92,14 +93,18 @@ func setupMachineEffectsImpl() {
 			os.Setenv("JAVA_HOME", "/usr/local/jdk1.8.0_202")
 		}
 	}
-	// 防火墙关闭命令组（逐条保留；root 下执行）
+	// 防火墙关闭命令组（Python __init__.py:140 的整机副作用）。
+	// 用户要求（2026-12-23）：socket_server 不动本机防火墙配置——启动不再
+	// stop/disable firewalld、不再 iptables -F/-X/-Z、不再 ufw disable。
+	// 保留 SELinux 两条（不属于防火墙，未在此次要求范围内）。
+	// 恢复办法：把下面注释掉的六行取消注释即可（对应 Python 原版语义）。
 	cmds := []string{
-		"systemctl stop firewalld 2>/dev/null || true",
-		"systemctl disable firewalld 2>/dev/null || true",
-		"iptables -F 2>/dev/null || true",
-		"iptables -X 2>/dev/null || true",
-		"iptables -Z 2>/dev/null || true",
-		"ufw disable 2>/dev/null || true",
+		// "systemctl stop firewalld 2>/dev/null || true",
+		// "systemctl disable firewalld 2>/dev/null || true",
+		// "iptables -F 2>/dev/null || true",
+		// "iptables -X 2>/dev/null || true",
+		// "iptables -Z 2>/dev/null || true",
+		// "ufw disable 2>/dev/null || true",
 		"sed -i 's/^SELINUX=.*/SELINUX=disabled/g' /etc/selinux/config 2>/dev/null || true",
 		"setenforce 0 2>/dev/null || true",
 	}
@@ -107,9 +112,8 @@ func setupMachineEffectsImpl() {
 		log.Printf("%s", c)
 		exec.Command("/bin/sh", "-c", c).Run()
 	}
-	// 显式告知整机副作用（评审 N9）：在别人的测试机上跑一次就关了防火墙，
-	// 只有上面逐条命令回显，事后没人知道防火墙去哪了。
-	log.Printf("[NOTE] 本机防火墙/SELinux 已按部署约定关闭（firewalld stop+disable、iptables -F/X/Z、setenforce 0）")
+	// 显式告知整机副作用（评审 N9）：只有实际执行的命令才需要提示。
+	log.Printf("[NOTE] 本机 SELinux 已按部署约定关闭（setenforce 0）；防火墙配置不动")
 	log.Printf("env PATH=%s", os.Getenv("PATH"))
 }
 
