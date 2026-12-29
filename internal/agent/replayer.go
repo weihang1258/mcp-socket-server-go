@@ -2,6 +2,7 @@ package agent
 
 import (
 	"io"
+	"runtime"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -33,10 +34,11 @@ var replayPrepareFn = func(upIface, downIface string) error {
 // ---- 五元组与流表 ----
 
 type tuple5 struct {
-	macSrc, macDst string
-	ipSrc, ipDst   string
-	sport, dport   uint16
-	proto          string // TCP/UDP/OTHER
+	// 流键不含 MAC：回程报文经网关/路由时 MAC 会改变，若把 MAC 放进流键，
+	// 对称流反查会失配导致回程被误判为 uplink。
+	ipSrc, ipDst string
+	sport, dport uint16
+	proto        string // TCP/UDP/OTHER
 }
 
 type flowInfo5 struct {
@@ -88,14 +90,15 @@ func (r *replayer) noTupleMod() bool {
 	return r.forceIpSrc == nil && r.forceIpDst == nil && r.forceSport == nil && r.forceDport == nil
 }
 
-// reversedKey 反向五元组。
+// reversedKey 反向五元组（不含 MAC，兼容回程 MAC 改变）。
 func reversedKey(k tuple5Key, t tuple5) tuple5Key {
 	rev := t
-	rev.macSrc, rev.macDst = t.macDst, t.macSrc
 	rev.ipSrc, rev.ipDst = t.ipDst, t.ipSrc
 	rev.sport, rev.dport = t.dport, t.sport
-	return tuple5Key{a: rev, b: mirror(rev), proto: k.proto}
+	return tuple5Key{a: rev, proto: k.proto}
 }
+
+func flowKey(t tuple5) tuple5Key { return tuple5Key{a: t, proto: t.proto} }
 
 func mirror(t tuple5) tuple5 { return t }
 
@@ -164,9 +167,91 @@ func ipParse(payload []byte) (int, string, string, byte, []byte) {
 		if len(payload) < 40 {
 			return 0, "", "", 0, nil
 		}
-		return 6, ipv6String(payload[8:24]), ipv6String(payload[24:40]), payload[6], payload[40:]
+		nh, off, ok := ipv6UpperLayer(payload)
+		if !ok {
+			return 6, ipv6String(payload[8:24]), ipv6String(payload[24:40]), payload[6], nil
+		}
+		return 6, ipv6String(payload[8:24]), ipv6String(payload[24:40]), nh, payload[off:]
 	}
 	return 0, "", "", 0, nil
+}
+
+// ipv6UpperLayer 沿 IPv6 扩展头链找到上层协议号与传输层起始偏移。
+func ipv6UpperLayer(payload []byte) (nh byte, off int, ok bool) {
+	if len(payload) < 40 {
+		return 0, 0, false
+	}
+	nh = payload[6]
+	off = 40
+	for i := 0; i < 16; i++ {
+		switch nh {
+		case 0, 43, 60, 135, 140, 253, 254:
+			if off+2 > len(payload) {
+				return 0, 0, false
+			}
+			next := payload[off]
+			hdrLen := int(payload[off+1]+1) * 8
+			if off+hdrLen > len(payload) {
+				return 0, 0, false
+			}
+			nh = next
+			off += hdrLen
+		case 44: // Fragment 头：RFC 8200 固定 8 字节
+			if off+8 > len(payload) {
+				return 0, 0, false
+			}
+			nh = payload[off]
+			off += 8
+		case 108: // IPComp：固定 4 字节头
+			if off+4 > len(payload) {
+				return 0, 0, false
+			}
+			nh = payload[off]
+			off += 4
+		default:
+			return nh, off, true
+		}
+	}
+	return 0, 0, false
+}
+
+// ipv6FragmentOffset 返回 payload 中 IPv6 Fragment 扩展头的分片字节偏移。
+func ipv6FragmentOffset(payload []byte) (offsetBytes int, isFrag bool, ok bool) {
+	if len(payload) < 40 {
+		return 0, false, false
+	}
+	nh := payload[6]
+	off := 40
+	for i := 0; i < 16; i++ {
+		switch nh {
+		case 0, 43, 60, 135, 140, 253, 254:
+			if off+2 > len(payload) {
+				return 0, false, false
+			}
+			next := payload[off]
+			hdrLen := int(payload[off+1]+1) * 8
+			if off+hdrLen > len(payload) {
+				return 0, false, false
+			}
+			nh = next
+			off += hdrLen
+		case 44:
+			if off+8 > len(payload) {
+				return 0, false, false
+			}
+			fragOff := int(binary.BigEndian.Uint16(payload[off+2:])) & 0xFFF8
+			return fragOff, true, true
+		case 108:
+			if off+4 > len(payload) {
+				return 0, false, false
+			}
+			nh = payload[off]
+			off += 4
+		default:
+			return 0, false, true
+		}
+	}
+	return 0, false, false
 }
 
 func ip4Str(b []byte) string { return net.IP(b).String() }
@@ -228,28 +313,64 @@ func tcpChecksum(ipHdr, trans []byte) uint16 {
 	return checksumBytes(full)
 }
 
+// tcpChecksumUpper 按指定上层协议号计算 TCP/UDP 校验和（IPv6 带扩展头时 upperProto 为 6/17）。
+func tcpChecksumUpper(ipHdr, upperLayer []byte, upperProto byte) uint16 {
+	var pseudo []byte
+	if ipHdr[0]>>4 == 4 {
+		pseudo = append([]byte{}, ipHdr[12:20]...)
+		pseudo = append(pseudo, 0, upperProto)
+		pseudo = append(pseudo, byte(len(upperLayer)>>8), byte(len(upperLayer)))
+	} else {
+		pseudo = append([]byte{}, ipHdr[8:24]...)
+		pseudo = append(pseudo, ipHdr[24:40]...)
+		l := make([]byte, 4)
+		binary.BigEndian.PutUint32(l, uint32(len(upperLayer)))
+		pseudo = append(pseudo, l...)
+		pseudo = append(pseudo, 0, 0, 0, upperProto)
+	}
+	full := append(pseudo, upperLayer...)
+	if len(full)%2 != 0 {
+		full = append(full, 0)
+	}
+	return checksumBytes(full)
+}
+
 // buildModifiedPacket 五元组改写（IPv4↔IPv4 完整；v4↔v6 互转含 ICMP 半成品照抄）。
 // 返回 nil = 原样（无法处理）。
 //
 // 带 VLAN 标签的帧先剥标签再解析 IP（对齐 Python modify_packet replayer.py:585-589
 // 先 parse_vlan 再取 payload——漏剥会让 force_ip_* 对 VLAN 包静默失效，评审 N11）。
 // 整段 panic 兜底转 nil（对齐 Python except Exception → return eth_bytes，评审 N20）。
+// buildModifiedPacket 五元组改写（IPv4/IPv6，含 VLAN 保留、分片保护、IPv6 扩展头跳过）。
+// 返回 nil = 原样发送。
 func buildModifiedPacket(ethBytes []byte, modSrc, modDst *string, modSport, modDport *uint16) (out []byte) {
 	defer func() {
 		if r := recover(); r != nil {
-			out = nil // 畸形帧原样回放，不让单包 panic 断整条回放
+			out = nil
 		}
 	}()
 	if len(ethBytes) < 14 {
 		return nil
 	}
-	payload := ethBytes[14:]
-	if binary.BigEndian.Uint16(ethBytes[12:14]) == 0x8100 {
-		_, _, rest, ok := parseVLANID(payload)
-		if !ok || len(rest) < 1 {
+	// 保持内部函数契约：剥除 VLAN 标签后返回 [dstMAC|srcMAC|innerEthType|IP...]，
+	// VLAN 标签的保留/覆盖统一由 replayFile 末尾 addOrModifyVLAN 决定。
+	ethType := binary.BigEndian.Uint16(ethBytes[12:14])
+	if ethType == 0x8100 || ethType == 0x88a8 {
+		if len(ethBytes) < 18 {
 			return nil
 		}
-		payload = rest
+		ethType = binary.BigEndian.Uint16(ethBytes[16:18])
+	}
+	payloadStart := 14
+	if binary.BigEndian.Uint16(ethBytes[12:14]) == 0x8100 || binary.BigEndian.Uint16(ethBytes[12:14]) == 0x88a8 {
+		payloadStart = 18
+	}
+	prefix := make([]byte, 14)
+	copy(prefix[:12], ethBytes[:12])
+	binary.BigEndian.PutUint16(prefix[12:14], ethType)
+	payload := ethBytes[payloadStart:]
+	if ethType != 0x0800 && ethType != 0x86DD {
+		return nil
 	}
 	if len(payload) < 1 {
 		return nil
@@ -266,71 +387,146 @@ func buildModifiedPacket(ethBytes []byte, modSrc, modDst *string, modSport, modD
 	srcIs6 := modSrc != nil && !srcIs4
 	dstIs6 := modDst != nil && !dstIs4
 
-	// 仅端口改写（modSrc/modDst 为 nil）也走本分支：Python 的 modified_ip_src/dst
-	// 默认取原始五元组（恒非 None），target_is_ipv4 按包实际版本成立，端口与 IP
-	// 共用一段改写逻辑。此前只看地址导致仅端口时整包被跳过（N11 伴随缺陷）。
+	// ---- IPv4 本族改写 ----
 	if ver == 4 && (srcIs4 || dstIs4 || modSport != nil || modDport != nil) {
 		ihl := int(payload[0]&0x0F) * 4
+		if ihl < 20 || ihl > len(payload) {
+			return nil
+		}
 		ipHdr := append([]byte{}, payload[:ihl]...)
 		trans := append([]byte{}, payload[ihl:]...)
 		proto := ipHdr[9]
-		if modSrc != nil {
+		fragField := binary.BigEndian.Uint16(ipHdr[6:8])
+		fragOffset := fragField & 0x1FFF
+		moreFrags := fragField&0x2000 != 0
+		// 分片包保护：非首片无传输层头、首片数据不完整，只改 IP 地址与 IP 头校验和。
+		isFragmented := fragOffset != 0 || moreFrags
+		if modSrc != nil && srcIs4 {
 			copy(ipHdr[12:16], net.ParseIP(*modSrc).To4())
 		}
-		if modDst != nil {
+		if modDst != nil && dstIs4 {
 			copy(ipHdr[16:20], net.ParseIP(*modDst).To4())
 		}
-		if proto == 6 || proto == 17 || proto == 132 {
-			if !rewritePorts(trans, modSport, modDport) {
-				return nil // Python IndexError → 整包原样
+		if !isFragmented {
+			if proto == 6 || proto == 17 || proto == 132 {
+				if !rewritePorts(trans, modSport, modDport) {
+					return nil
+				}
 			}
-		}
-		if proto == 6 || proto == 17 {
-			// 校验和重算（TCP offset16、UDP offset6；SCTP 不动）
-			off := 16
-			if proto == 17 {
-				off = 6
+			if proto == 6 || proto == 17 {
+				off := 16
+				if proto == 17 {
+					off = 6
+				}
+				if off+2 <= len(trans) {
+					trans[off], trans[off+1] = 0, 0
+					binary.BigEndian.PutUint16(trans[off:], tcpChecksum(ipHdr, trans))
+				}
+			} else if proto == 1 && len(trans) >= 4 {
+				trans[2], trans[3] = 0, 0
+				binary.BigEndian.PutUint16(trans[2:], checksumBytes(trans))
 			}
-			if off+2 <= len(trans) {
-				trans[off] = 0
-				trans[off+1] = 0
-				binary.BigEndian.PutUint16(trans[off:], tcpChecksum(ipHdr, trans))
-			}
-		} else if proto == 1 && len(trans) >= 4 {
-			trans[2], trans[3] = 0, 0
-			binary.BigEndian.PutUint16(trans[2:], checksumBytes(trans))
 		}
 		ipHdr[10], ipHdr[11] = 0, 0
 		binary.BigEndian.PutUint16(ipHdr[10:], checksumBytes(ipHdr))
-		return append(append([]byte{}, ethBytes[:14]...), append(ipHdr, trans...)...)
+		out = make([]byte, 0, len(prefix)+len(ipHdr)+len(trans))
+		out = append(out, prefix...)
+		out = append(out, ipHdr...)
+		out = append(out, trans...)
+		return out
 	}
-	if ver == 6 && (srcIs4 || dstIs4) { // v6→v4（Python 467-515 半成品照抄）
-		if len(payload) < 40 {
+
+	// ---- IPv6 本族改写（跳过扩展头）----
+	if ver == 6 && (srcIs6 || dstIs6 || modSport != nil || modDport != nil) {
+		ipHdr := append([]byte{}, payload[:40]...)
+		if modSrc != nil && srcIs6 {
+			copy(ipHdr[8:24], net.ParseIP(*modSrc).To16())
+		}
+		if modDst != nil && dstIs6 {
+			copy(ipHdr[24:40], net.ParseIP(*modDst).To16())
+		}
+		fragOffBytes, isFrag, fragOK := ipv6FragmentOffset(payload)
+		fragNonFirst := fragOK && isFrag && fragOffBytes != 0
+		fragFirstPartial := fragOK && isFrag && isFragFlagSet(payload)
+		if fragNonFirst || fragFirstPartial {
+			// 分片保护：只改 IP 地址
+			out = make([]byte, 0, len(prefix)+40+len(payload)-40)
+			out = append(out, prefix...)
+			out = append(out, ipHdr...)
+			out = append(out, payload[40:]...)
+			return out
+		}
+		upperNh, off, ok := ipv6UpperLayer(payload)
+		if !ok {
 			return nil
 		}
+		extRel := off - 40
+		upperLayer := append([]byte{}, payload[off:]...)
+		if upperNh == 6 || upperNh == 17 || upperNh == 132 {
+			if !rewritePorts(upperLayer, modSport, modDport) {
+				return nil
+			}
+		}
+		body := make([]byte, 0, off-40+len(upperLayer))
+		body = append(body, payload[40:off]...)
+		body = append(body, upperLayer...)
+		if upperNh == 6 || upperNh == 17 {
+			cOff := extRel + 16
+			if upperNh == 17 {
+				cOff = extRel + 6
+			}
+			if cOff+2 <= len(body) {
+				body[cOff], body[cOff+1] = 0, 0
+				csumLayer := body[extRel:]
+				binary.BigEndian.PutUint16(body[cOff:], tcpChecksumUpper(ipHdr, csumLayer, upperNh))
+			}
+		} else if upperNh == 58 {
+			if extRel+4 <= len(body) {
+				body[extRel+2], body[extRel+3] = 0, 0
+				icmpLayer := body[extRel:]
+				ph := append(append([]byte{}, ipHdr[8:24]...), ipHdr[24:40]...)
+				ph = append(ph, byte(len(icmpLayer)>>24), byte(len(icmpLayer)>>16), byte(len(icmpLayer)>>8), byte(len(icmpLayer)))
+				ph = append(ph, 0, 0, 0, 58)
+				full := append(ph, icmpLayer...)
+				if len(full)%2 != 0 {
+					full = append(full, 0)
+				}
+				binary.BigEndian.PutUint16(body[extRel+2:], checksumBytes(full))
+			}
+		}
+		out = make([]byte, 0, len(prefix)+40+len(body))
+		out = append(out, prefix...)
+		out = append(out, ipHdr...)
+		out = append(out, body...)
+		return out
+	}
+
+	// ---- 跨族转换 ----
+	if ver == 6 && (srcIs4 || dstIs4) {
 		nh := payload[6]
 		if nh != 6 && nh != 17 && nh != 132 && nh != 58 {
 			return nil
 		}
-		trans := append([]byte{}, payload[40:]...)
-		var sport, dport uint16
+		upper := append([]byte{}, payload[40:]...)
 		if nh == 6 || nh == 17 || nh == 132 {
-			if len(trans) >= 4 {
-				sport = binary.BigEndian.Uint16(trans)
-				dport = binary.BigEndian.Uint16(trans[2:])
+			if len(upper) < 4 {
+				return nil
 			}
+			sport, dport := binary.BigEndian.Uint16(upper), binary.BigEndian.Uint16(upper[2:])
 			if modSport != nil {
 				sport = *modSport
 			}
 			if modDport != nil {
 				dport = *modDport
 			}
+			binary.BigEndian.PutUint16(upper, sport)
+			binary.BigEndian.PutUint16(upper[2:], dport)
 		}
 		v4 := make([]byte, 20)
 		v4[0] = 0x45
-		binary.BigEndian.PutUint16(v4[2:], uint16(20+len(trans)))
+		binary.BigEndian.PutUint16(v4[2:], uint16(20+len(upper)))
 		v4[8] = 64
-		v4[9] = nh // ICMPv6 载荷直搬（半成品照抄：protocol 写 58）
+		v4[9] = nh
 		if modSrc != nil {
 			copy(v4[12:16], net.ParseIP(*modSrc).To4())
 		} else {
@@ -342,53 +538,51 @@ func buildModifiedPacket(ethBytes []byte, modSrc, modDst *string, modSport, modD
 			copy(v4[16:20], dst4FromMapped(payload[24:40]))
 		}
 		if nh == 6 || nh == 17 {
-			if len(trans) < 4 {
-				// 有意偏离：Python bytearray 切片赋值会自动扩展，短段也能"成功"，
-				// 但产出的是补零后的畸形段（端口写进去、后续校验和按扩展长度算）。
-				// 回放原包比发畸形包安全，可观察差异仅在畸形 pcap 上。
-				return nil
-			}
-			binary.BigEndian.PutUint16(trans, sport)
-			binary.BigEndian.PutUint16(trans[2:], dport)
 			off := 16
 			if nh == 17 {
 				off = 6
 			}
-			if off+2 <= len(trans) {
-				trans[off], trans[off+1] = 0, 0
-				binary.BigEndian.PutUint16(trans[off:], tcpChecksum(v4, trans))
+			if off+2 <= len(upper) {
+				upper[off], upper[off+1] = 0, 0
+				binary.BigEndian.PutUint16(upper[off:], tcpChecksum(v4, upper))
 			}
 		}
 		v4[10], v4[11] = 0, 0
 		binary.BigEndian.PutUint16(v4[10:], checksumBytes(v4))
-		return append(append([]byte{}, ethBytes[:14]...), append(v4, trans...)...)
+		out = make([]byte, 0, len(prefix)+20+len(upper))
+		out = append(out, prefix...)
+		out = append(out, v4...)
+		out = append(out, upper...)
+		return out
 	}
-	if ver == 4 && (srcIs6 || dstIs6) { // v4→v6（Python 517-562 半成品照抄）
-		if len(payload) < 20 {
+	if ver == 4 && (srcIs6 || dstIs6) {
+		ihl := int(payload[0]&0x0F) * 4
+		if ihl < 20 || ihl > len(payload) {
 			return nil
 		}
 		proto := payload[9]
 		if proto != 6 && proto != 17 && proto != 132 && proto != 1 {
 			return nil
 		}
-		trans := append([]byte{}, payload[20:]...)
-		var sport, dport uint16
+		upper := append([]byte{}, payload[ihl:]...)
 		if proto == 6 || proto == 17 || proto == 132 {
-			if len(trans) >= 4 {
-				sport = binary.BigEndian.Uint16(trans)
-				dport = binary.BigEndian.Uint16(trans[2:])
+			if len(upper) < 4 {
+				return nil
 			}
+			sport, dport := binary.BigEndian.Uint16(upper), binary.BigEndian.Uint16(upper[2:])
 			if modSport != nil {
 				sport = *modSport
 			}
 			if modDport != nil {
 				dport = *modDport
 			}
+			binary.BigEndian.PutUint16(upper, sport)
+			binary.BigEndian.PutUint16(upper[2:], dport)
 		}
 		v6 := make([]byte, 40)
 		v6[0] = 0x60
-		binary.BigEndian.PutUint16(v6[4:], uint16(len(trans)))
-		v6[6] = proto // ICMP 转 ICMPv6：next header 写 1（半成品照抄）
+		binary.BigEndian.PutUint16(v6[4:], uint16(len(upper)))
+		v6[6] = proto
 		v6[7] = 64
 		if modSrc != nil {
 			copy(v6[8:24], net.ParseIP(*modSrc).To16())
@@ -401,51 +595,53 @@ func buildModifiedPacket(ethBytes []byte, modSrc, modDst *string, modSport, modD
 			copy(v6[24:40], mappedFrom4(payload[16:20]))
 		}
 		if proto == 6 || proto == 17 {
-			if len(trans) < 4 {
-				return nil // 同 v6→v4：短段不产出畸形包，原样回放
-			}
-			binary.BigEndian.PutUint16(trans, sport)
-			binary.BigEndian.PutUint16(trans[2:], dport)
 			off := 16
 			if proto == 17 {
 				off = 6
 			}
-			if off+2 <= len(trans) {
-				trans[off], trans[off+1] = 0, 0
-				binary.BigEndian.PutUint16(trans[off:], tcpChecksum(v6, trans))
+			if off+2 <= len(upper) {
+				upper[off], upper[off+1] = 0, 0
+				binary.BigEndian.PutUint16(upper[off:], tcpChecksum(v6, upper))
 			}
 		}
-		return append(append([]byte{}, ethBytes[:14]...), append(v6, trans...)...)
+		out = make([]byte, 0, len(prefix)+40+len(upper))
+		out = append(out, prefix...)
+		out = append(out, v6...)
+		out = append(out, upper...)
+		return out
 	}
-	if ver == 6 && (srcIs6 || dstIs6 || modSport != nil || modDport != nil) {
-		ipHdr := append([]byte{}, payload[:40]...)
-		trans := append([]byte{}, payload[40:]...)
-		nh := ipHdr[6]
-		if modSrc != nil {
-			copy(ipHdr[8:24], net.ParseIP(*modSrc).To16())
-		}
-		if modDst != nil {
-			copy(ipHdr[24:40], net.ParseIP(*modDst).To16())
-		}
-		if nh == 6 || nh == 17 || nh == 132 {
-			if !rewritePorts(trans, modSport, modDport) {
-				return nil
-			}
-			off := 16
-			if nh == 17 {
-				off = 6
-			}
-			if off+2 <= len(trans) {
-				trans[off], trans[off+1] = 0, 0
-				binary.BigEndian.PutUint16(trans[off:], tcpChecksum(ipHdr, trans))
-			}
-		} else if nh == 58 && len(trans) >= 4 {
-			trans[2], trans[3] = 0, 0
-			binary.BigEndian.PutUint16(trans[2:], checksumBytes(trans))
-		}
-		return append(append([]byte{}, ethBytes[:14]...), append(ipHdr, trans...)...)
+	return nil
+}
+
+func isFragFlagSet(payload []byte) bool {
+	if len(payload) < 40 {
+		return false
 	}
-	return nil // v4↔v6 互转需对侧地址族全指定；未满足场景原样（半成品分支少用，照抄语义从简）
+	nh := payload[6]
+	off := 40
+	for i := 0; i < 16; i++ {
+		switch nh {
+		case 0, 43, 60, 135, 140, 253, 254:
+			if off+2 > len(payload) {
+				return false
+			}
+			next := payload[off]
+			hdrLen := int(payload[off+1]+1) * 8
+			if off+hdrLen > len(payload) {
+				return false
+			}
+			nh = next
+			off += hdrLen
+		case 44:
+			if off+3 > len(payload) {
+				return false
+			}
+			return binary.BigEndian.Uint16(payload[off+2:])&1 != 0
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // rewritePorts 改写传输层前 4 字节的源/目的端口。
@@ -501,7 +697,7 @@ func isIPv4Literal(s string) bool {
 
 // addOrModifyVLAN vlan nil → 原样；已有 8100 → 换 TCI；否则插入。
 func addOrModifyVLAN(eth []byte, vlan *uint16) []byte {
-	if vlan == nil {
+	if vlan == nil || len(eth) < 14 {
 		return eth
 	}
 	out := make([]byte, 0, len(eth)+4)
@@ -586,16 +782,32 @@ func replayFiles(payload []byte) ([]byte, error) {
 			r.deadline = time.Now().Add(time.Duration(ts) * time.Second)
 		}
 	}
+	// enable_pcap_cache 当前版本不支持，显式报错避免调用方误以为生成了缓存包文件。
+	if rawCache, has := raw["enable_pcap_cache"]; has {
+		var cacheEnabled bool
+		if err := json.Unmarshal(rawCache, &cacheEnabled); err == nil && cacheEnabled {
+			return dt0Error(fmt.Errorf("enable_pcap_cache=true 当前版本不支持，请勿开启")), nil
+		}
+	}
+	// 批量发送前置校验：所有 pcap 文件必须存在且全局头格式合法，任一不合法则 0 包发出直接报错。
+	for _, pf := range req.Pcaps {
+		if err := preflightPcap(pf); err != nil {
+			return dt0Error(err), nil
+		}
+	}
 	if err := replayPrepareFn(req.UpIface, req.DownIface); err != nil {
 		return dt0Error(err), nil // 对应 Python _setup_sockets() 异常 → except → error JSON
 	}
-	r.startTime = nowSec()
-	var totalBytesSent int
+	now := time.Now()
+	r.startTime = float64(now.UnixNano()) / 1e9
+	// 全局字节配额限速器：以启动时刻为锚点，按累计发送字节推算理论发送完成时刻，
+	// 跨文件连续不重置、不累加睡眠误差（消除 time.Sleep 粒度抖动）。
+	pacerStart := now
 	for _, f := range req.Pcaps {
 		if deadlineExpiredAt(r.deadline) {
 			return dt0Timeout(statsSoFar(r)), nil
 		}
-		pkts, _, ferr := r.replayFile(f)
+		pkts, _, ferr := r.replayFile(f, pacerStart)
 		if ferr != nil {
 			return dt0Error(ferr), nil
 		}
@@ -606,16 +818,8 @@ func replayFiles(payload []byte) ([]byte, error) {
 		}
 		r.totalFiles++
 		r.totalPackets += pkts
-		totalBytesSent = r.totalBytes
-		// 全局限速（对齐 replay_files：按累计字节的期望耗时补睡）
-		if r.mbps > 0 {
-			elapsed := nowSec() - r.startTime
-			should := float64(totalBytesSent) * 8 / float64(r.mbps) / 1e6
-			if should > elapsed {
-				time.Sleep(time.Duration((should - elapsed) * float64(time.Second)))
-			}
-		}
 	}
+	r.endTime = float64(time.Now().UnixNano()) / 1e9
 	r.endTime = nowSec()
 	dur := r.endTime - r.startTime
 	actual := 0.0
@@ -690,14 +894,60 @@ func dt0Error(err error) []byte {
 	return out
 }
 
-// replayFile 单文件回放，返回 (packets, 累计字节, err)。
-// err 非空 = Python RuntimeError（文件缺失/全局头不完整）→ dt0 error JSON。
-func (r *replayer) replayFile(path string) (int, int, error) {
-	if _, err := os.Stat(path); err != nil {
-		return 0, r.totalBytes, fmt.Errorf("pcap不存在：%s", path)
+// preflightPcap 校验文件存在且 pcap 全局头（24B）合法、大小端/时间精度可识别。
+func preflightPcap(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() {
+		return fmt.Errorf("pcap不存在：%s", path)
 	}
-	// 流式逐记录读（评审 B11）：os.ReadFile 整文件常驻（1GB pcap = 1GB 内存）。
-	// pcap 结构简单（24B 全局头 + [16B 记录头][data]*），单包缓冲即可。
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("pcap不存在：%s", path)
+	}
+	defer f.Close()
+	g := make([]byte, 24)
+	if _, err := io.ReadFull(f, g); err != nil {
+		return fmt.Errorf("pcap 全局头不完整：%s", path)
+	}
+	if _, _, err := pcapFormatOf(g[:4]); err != nil {
+		return fmt.Errorf("%v：%s", err, path)
+	}
+	return nil
+}
+
+func pcapFormatOf(magicBytes []byte) (order binary.ByteOrder, divisor float64, err error) {
+	switch string(magicBytes) {
+	case "\xd4\xc3\xb2\xa1":
+		return binary.LittleEndian, 1e6, nil
+	case "\xa1\xb2\xc3\xd4":
+		return binary.BigEndian, 1e6, nil
+	case "\x4d\x3c\xb2\xa1":
+		return binary.LittleEndian, 1e9, nil
+	case "\xa1\xb2\x3c\x4d":
+		return binary.BigEndian, 1e9, nil
+	default:
+		return nil, 0, fmt.Errorf("非法 pcap magic 0x%x", magicBytes)
+	}
+}
+
+// preciseWaitUntil 睡到目标时刻：剩余 >200µs 时先 time.Sleep，最后 200µs 自旋到点，
+// 规避 Go 定时器毫秒级粒度导致的每包多睡 ~1ms 问题。
+func preciseWaitUntil(target time.Time) {
+	for {
+		rem := time.Until(target)
+		if rem <= 0 {
+			return
+		}
+		if rem > 250*time.Microsecond {
+			time.Sleep(rem - 200*time.Microsecond)
+		} else {
+			runtime.Gosched()
+		}
+	}
+}
+
+// replayFile 单文件回放，返回 (packets, 累计字节, err)。
+func (r *replayer) replayFile(path string, pacerStart time.Time) (int, int, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, r.totalBytes, fmt.Errorf("pcap不存在：%s", path)
@@ -707,42 +957,44 @@ func (r *replayer) replayFile(path string) (int, int, error) {
 	if _, err := io.ReadFull(f, g); err != nil {
 		return 0, r.totalBytes, fmt.Errorf("pcap 全局头不完整：%s", path)
 	}
-	magic := binary.LittleEndian.Uint32(g[:4])
-	divisor := float64(1e6)
-	if magic == 0xA1B23C4D || magic == 0x4D3CB2A1 {
-		divisor = 1e9
+	order, divisor, err := pcapFormatOf(g[:4])
+	if err != nil {
+		return 0, r.totalBytes, fmt.Errorf("%v：%s", err, path)
 	}
 	packets := 0
-	lastSend := time.Now()
 	perPktBits := float64(r.mbps) * 1e6
 	hdr := make([]byte, 16)
 	for {
-		if _, err := io.ReadFull(f, hdr); err != nil {
-			break // 记录头不完整 → 文件结束/截断
+		nRead, err := io.ReadFull(f, hdr)
+		if err == io.EOF && nRead == 0 {
+			break // 文件正常结束
 		}
-		sec := binary.LittleEndian.Uint32(hdr)
-		frac := binary.LittleEndian.Uint32(hdr[4:])
-		incl := int(binary.LittleEndian.Uint32(hdr[8:]))
-		origLen := int(binary.LittleEndian.Uint32(hdr[12:]))
-		if incl <= 0 || incl > 1<<24 { // 16MB 单包上限（pcap 规范上限 65535，取宽裕值防坏帧巨分配）
-			break
+		if err != nil {
+			return packets, r.totalBytes, fmt.Errorf("pcap 记录头截断：%s", path)
+		}
+		sec := order.Uint32(hdr)
+		frac := order.Uint32(hdr[4:])
+		incl := int(order.Uint32(hdr[8:]))
+		origLen := int(order.Uint32(hdr[12:]))
+		if incl <= 0 || incl > 1<<24 {
+			return packets, r.totalBytes, fmt.Errorf("pcap 非法包长 %d：%s", incl, path)
 		}
 		pkt := make([]byte, incl)
 		if _, err := io.ReadFull(f, pkt); err != nil {
-			break // 记录体截断
+			return packets, r.totalBytes, fmt.Errorf("pcap 记录体截断：%s", path)
 		}
 		ts := float64(sec) + float64(frac)/divisor
 
-		// 解析：eth → VLAN → IP；非 IP 跳过（不计数）
+		// 解析：eth → VLAN（含 QinQ）→ IP；非 IP 保持 Python 兼容跳过
 		if len(pkt) < 14 {
 			continue
 		}
 		ethType := binary.BigEndian.Uint16(pkt[12:14])
 		payload := pkt[14:]
-		if ethType == 0x8100 {
+		for i := 0; i < 2 && (ethType == 0x8100 || ethType == 0x88a8); i++ {
 			_, et, rest, ok := parseVLANID(payload)
 			if !ok {
-				continue
+				break
 			}
 			ethType = et
 			payload = rest
@@ -757,36 +1009,45 @@ func (r *replayer) replayFile(path string) (int, int, error) {
 
 		var direction string
 		var key tuple5Key
+		// 无方向模式（单接口同 VLAN）且无强制改写且不强制建流：按原行为全走上行、不建流
 		if r.directionless() && r.noTupleMod() && !r.forceBuildFlow {
 			direction = "uplink"
 			key = tuple5Key{}
 		} else {
-			macSrc := fmt.Sprintf("%x", pkt[6:12])
-			macDst := fmt.Sprintf("%x", pkt[0:6])
-			sport, dport, flags := transportParse(proto, trans)
+			// 非首片没有传输层端口，五元组端口记 0，避免把载荷数据误读为端口号建出伪流
+			nonFirstFrag := isNonFirstFragment(ver, payload)
+			sport, dport, flags := uint16(0), uint16(0), byte(0)
+			if !nonFirstFrag {
+				sport, dport, flags = transportParse(proto, trans)
+			}
 			protoName := "OTHER"
 			if proto == 6 {
 				protoName = "TCP"
 			} else if proto == 17 {
 				protoName = "UDP"
 			}
-			t := tuple5{macSrc: macSrc, macDst: macDst, ipSrc: ipSrc, ipDst: ipDst, sport: sport, dport: dport, proto: protoName}
-			key = tuple5Key{a: t, b: mirror(t), proto: protoName}
+			t := tuple5{ipSrc: ipSrc, ipDst: ipDst, sport: sport, dport: dport, proto: protoName}
+			key = flowKey(t)
 			direction = r.getDirection(key, t, flags, ts)
 		}
 
-		// 改写（对称换向，modify_packet 语义）+ VLAN + 发送
+		// 改写 + VLAN 打标 + 发送
 		out := pkt
-		if !r.noTupleMod() && key.a.ipSrc != "" {
-			modSrc, modDst, modSport, modDport := r.forceIpSrc, r.forceIpDst, r.forceSport, r.forceDport
-			if direction == "downlink" {
-				// 下行：源用 force_dst、目的用 force_src（端口同理）
-				modSrc, modDst = r.forceIpDst, r.forceIpSrc
-				modSport, modDport = r.forceDport, r.forceSport
-			}
-			out = buildModifiedPacket(pkt, modSrc, modDst, modSport, modDport)
-			if out == nil {
-				out = pkt
+		if !r.noTupleMod() && (key.a.ipSrc != "" || direction == "uplink") {
+			if key.a.ipSrc != "" {
+				modSrc, modDst, modSport, modDport := r.forceIpSrc, r.forceIpDst, r.forceSport, r.forceDport
+				if direction == "downlink" {
+					modSrc, modDst = r.forceIpDst, r.forceIpSrc
+					modSport, modDport = r.forceDport, r.forceSport
+				}
+				// 非首片不传端口参数，双保险不碰载荷
+				if isNonFirstFragment(ver, payload) {
+					modSport, modDport = nil, nil
+				}
+				out = buildModifiedPacket(pkt, modSrc, modDst, modSport, modDport)
+				if out == nil {
+					out = pkt
+				}
 			}
 		}
 		iface := r.upIface
@@ -797,9 +1058,14 @@ func (r *replayer) replayFile(path string) (int, int, error) {
 			iface = r.downIface
 			vlan = r.downVlan
 		}
-		out = addOrModifyVLAN(out, vlan)
+		if vlan != nil {
+			out = addOrModifyVLAN(out, vlan)
+		} else {
+			// 未强制指定 uplink/downlink VLAN 时，保留输入帧自带的 802.1Q VLAN 标签（若有）。
+			out = preserveInputVLAN(pkt, out)
+		}
 		sendErr := replaySendFn(iface, out)
-		packets++ // Python packets_count += 1 无条件（发送失败仅跳过字节统计）
+		packets++
 		if sendErr != nil {
 			log.Printf("[ERROR] 发送数据包失败: %v", sendErr)
 			continue
@@ -817,23 +1083,51 @@ func (r *replayer) replayFile(path string) (int, int, error) {
 		}
 		r.totalBytes += bytesInc
 
-		// 到点真停：包循环中途也要立刻停，而不是等整个 pcap 发完（方案 §6.2）
 		if deadlineExpiredAt(r.deadline) {
 			r.replayTimedOut = true
 			return packets, r.totalBytes, nil
 		}
 
-		// 每包限速（对齐 replay_file：delay=incl*8/bps）
+		// 按字节配额的全局限速：发送时刻不早于理论字节到达时刻（精确到微秒）
 		if r.mbps > 0 {
-			delay := float64(incl) * 8 / perPktBits
-			elapsed := time.Since(lastSend).Seconds()
-			if delay > elapsed {
-				time.Sleep(time.Duration((delay - elapsed) * float64(time.Second)))
-			}
-			lastSend = time.Now()
+			shouldElapsedSec := float64(r.totalBytes) * 8 / perPktBits
+			target := pacerStart.Add(time.Duration(shouldElapsedSec * float64(time.Second)))
+			preciseWaitUntil(target)
 		}
 	}
 	return packets, r.totalBytes, nil
 }
 
+func isNonFirstFragment(ver int, ipPayload []byte) bool {
+	if len(ipPayload) < 20 {
+		return false
+	}
+	if ver == 4 {
+		return binary.BigEndian.Uint16(ipPayload[6:8])&0x1FFF != 0
+	}
+	if ver == 6 {
+		off, _, ok := ipv6FragmentOffset(ipPayload)
+		return ok && off != 0
+	}
+	return false
+}
+
 func nowSec() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+// preserveInputVLAN 把输入帧原始的一层 802.1Q VLAN 头（TPID 0x8100 + TCI）回填到无标签输出帧上。
+func preserveInputVLAN(orig, out []byte) []byte {
+	if len(orig) < 18 || len(out) < 14 {
+		return out
+	}
+	if binary.BigEndian.Uint16(orig[12:14]) != 0x8100 {
+		return out
+	}
+	if binary.BigEndian.Uint16(out[12:14]) == 0x8100 {
+		return out
+	}
+	res := make([]byte, 0, len(out)+4)
+	res = append(res, out[:12]...)
+	res = append(res, orig[12:16]...)
+	res = append(res, out[12:]...)
+	return res
+}
